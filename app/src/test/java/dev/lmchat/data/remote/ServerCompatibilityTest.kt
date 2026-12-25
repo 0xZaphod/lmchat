@@ -2,6 +2,7 @@ package dev.lmchat.data.remote
 
 import dev.lmchat.domain.Attachment
 import dev.lmchat.domain.AttachmentKind
+import dev.lmchat.domain.serverAddress
 import dev.lmchat.domain.serverPort
 import dev.lmchat.domain.ServerInfo
 import dev.lmchat.domain.ServerType
@@ -22,6 +23,12 @@ class ServerCompatibilityTest {
         assertEquals(1234, serverPort("100.100.10.20", "1234"))
         assertNull(serverPort("100.100.10.20", ""))
         assertNull(serverPort("https://", "1234"))
+    }
+
+    @Test fun fullUrlsAreShownWithoutTheImpliedPort() {
+        assertEquals("https://opencode.ai/inference/go/openai",
+            serverAddress("https://opencode.ai/inference/go/openai/", 443))
+        assertEquals("100.100.10.20:1234", serverAddress("100.100.10.20", 1234))
     }
 
     @Test fun serverUrlsPreserveHttpsAndProxyPorts() {
@@ -103,6 +110,31 @@ class ServerCompatibilityTest {
         assertEquals(4096, MetadataParser.generic(root, "actual-vision")!!.contextLength)
         assertEquals(false, MetadataParser.generic(root, "text")!!.supportsImages)
         assertNull(MetadataParser.generic(root, "missing"))
+    }
+
+    @Test fun openCodeMetadataUsesServedLimitAndMimeModalities() {
+        val root = json("""{"data":[
+            {"id":"vision","type":"chat","modalities":{"input":["text","image/jpeg","image/png"],"output":["text"]},
+             "limit":{"context":1000000,"output":384000}},
+            {"id":"text","type":"chat","modalities":{"input":["text","video/mp4"]},"limit":{"context":200000}}
+        ]}""")
+        assertEquals(true, MetadataParser.generic(root, "vision")!!.supportsImages)
+        assertEquals(1000000, MetadataParser.generic(root, "vision")!!.contextLength)
+        assertEquals(false, MetadataParser.generic(root, "text")!!.supportsImages)
+        assertEquals(200000, MetadataParser.generic(root, "text")!!.contextLength)
+    }
+
+    @Test fun probeListsOnlyChatModels() = runBlocking {
+        MockWebServer().use { mock ->
+            mock.enqueue(MockResponse().setBody("""{"data":[
+                {"id":"kimi","type":"chat"},{"id":"embed","type":"embedding"},
+                {"id":"router","type":"decision"},{"id":"plain"}
+            ]}"""))
+            mock.start()
+            val result = LmStudioClient(LmStudioClient.buildClient()).probe(ServerInfo(mock.hostName, mock.port))
+            assertEquals(listOf("kimi", "plain"), result.models)
+            assertEquals(LmStudioClient.USER_AGENT, mock.takeRequest().getHeader("User-Agent"))
+        }
     }
 
     @Test fun ollamaMetadataRequestsIncludeAuthenticationAndModel() = runBlocking {
@@ -203,6 +235,7 @@ class ServerCompatibilityTest {
                     ))), stream_options = StreamOptions()),
                     onToken = {}, onComplete = { response = it; completion.countDown() },
                     onError = { error = it; completion.countDown() }, onContextTokens = { usage = it },
+                    sessionId = "conversation-1",
                 )
                 assertTrue(completion.await(5, TimeUnit.SECONDS))
                 assertNull(error)
@@ -211,6 +244,8 @@ class ServerCompatibilityTest {
                 val request = mock.takeRequest()
                 assertEquals("/v1/chat/completions", request.path)
                 assertEquals("Bearer test-key", request.getHeader("Authorization"))
+                assertEquals("conversation-1", request.getHeader(LmStudioClient.SESSION_HEADER))
+                assertTrue(request.getHeader("User-Agent")!!.startsWith("LMChat/"))
                 val body = request.body.readUtf8()
                 assertTrue(body.contains("\"stream\":true"))
                 assertTrue(body.contains("data:image/jpeg;base64,aW1hZ2U="))

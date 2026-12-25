@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import dev.lmchat.LMChatApplication
 import dev.lmchat.data.local.ServerEntity
 import dev.lmchat.data.repository.SettingsStore
+import dev.lmchat.domain.isFullUrl
+import dev.lmchat.domain.serverAddress
 import dev.lmchat.domain.serverPort
 import dev.lmchat.domain.ServerType
 import kotlinx.coroutines.flow.first
@@ -159,11 +161,11 @@ fun SettingsScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         if (isDefault) Text("Default", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                         Text(
-                                            text = server.name.ifBlank { "${server.host}:${server.port}" },
+                                            text = server.name.ifBlank { serverAddress(server.host, server.port) },
                                             style = MaterialTheme.typography.titleSmall,
                                         )
                                         Text(
-                                            text = "${server.host}:${server.port}",
+                                            text = serverAddress(server.host, server.port),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -222,7 +224,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             title = { Text("Delete server?") },
-            text = { Text("Remove ${server.host}:${server.port} from saved servers?") },
+            text = { Text("Remove ${serverAddress(server.host, server.port)} from saved servers?") },
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
@@ -241,7 +243,7 @@ fun SettingsScreen(
                         confirmDelete = null
                         snackbarHostState.showSnackbar(
                             if (deletingDefault) {
-                                "Server deleted. Default updated to ${settings.host}:${settings.port}."
+                                "Server deleted. Default updated to ${serverAddress(settings.host, settings.port)}."
                             } else {
                                 "Server deleted"
                             },
@@ -311,10 +313,12 @@ private fun EditServerDialog(
     var name by remember(key) { mutableStateOf(server?.name.orEmpty()) }
     var host by remember(key) { mutableStateOf(server?.host ?: settings.host.takeUnless { it == "127.0.0.1" }.orEmpty()) }
     var portText by remember(key) { mutableStateOf((server?.port ?: settings.port).toString()) }
-    var apiKey by remember(key) { mutableStateOf(server?.apiKey ?: settings.apiKey) }
+    // Never carry one server's key to another.
+    var apiKey by remember(key) { mutableStateOf(server?.apiKey.orEmpty()) }
     var type by remember(key) { mutableStateOf(server?.info?.type ?: settings.serverType) }
-    var contextLimitText by remember(key) { mutableStateOf((server?.contextLimitOverride ?: settings.contextLimitOverride)?.toString().orEmpty()) }
-    var preferredModel by remember(key) { mutableStateOf(settings.preferredModel) }
+    // A new server starts blank: another server's limit or model rarely applies to it.
+    var contextLimitText by remember(key) { mutableStateOf(server?.contextLimitOverride?.toString().orEmpty()) }
+    var preferredModel by remember(key) { mutableStateOf(if (server == null) "" else settings.preferredModel) }
     var systemPrompt by remember(key) { mutableStateOf(settings.systemPrompt) }
     val port = serverPort(host, portText)
     val contextLimit = when {
@@ -332,7 +336,10 @@ private fun EditServerDialog(
                 ServerTypePicker(type) { type = it }
                 OutlinedTextField(host, { host = it }, label = { Text("Host or full URL") }, supportingText = { Text("Full HTTP(S) URLs override the Port field.") }, singleLine = true)
                 OutlinedTextField(
-                    portText, { portText = it.filter(Char::isDigit) }, label = { Text("Port") }, singleLine = true,
+                    if (isFullUrl(host)) port?.toString().orEmpty() else portText,
+                    { portText = it.filter(Char::isDigit) }, label = { Text("Port") }, singleLine = true,
+                    enabled = !isFullUrl(host),
+                    supportingText = if (isFullUrl(host)) {{ Text("Set by the URL") }} else null,
                     keyboardOptions = KeyboardOptions.Default.copy(keyboardType = KeyboardType.Number),
                 )
                 OutlinedTextField(apiKey, { apiKey = it }, label = { Text("API key (optional)") }, singleLine = true)

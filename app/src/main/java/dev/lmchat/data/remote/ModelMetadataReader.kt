@@ -134,13 +134,18 @@ internal object MetadataParser {
 
     fun generic(root: JsonObject, modelId: String): ModelMetadata? {
         val model = root.objects("data").firstOrNull { it.string("id") == modelId } ?: return null
-        val modalities = model.obj("architecture")?.strings("input_modalities") ?: model.strings("input_modalities")
+        val modalities = model.obj("architecture")?.strings("input_modalities")
+            ?: model.strings("input_modalities")
+            // OpenCode (models.dev format) lists MIME types such as "image/png".
+            ?: model.obj("modalities")?.strings("input")
         return ModelMetadata(
             supportsImages = model.obj("capabilities")?.boolean("vision")
-                ?: modalities?.contains("image"),
-            // vLLM reports the serving limit here. Do not use max_context_length
-            // or n_ctx_train: those may describe training, not server settings.
-            contextLength = model.positiveInt("max_model_len"),
+                ?: modalities?.any { it == "image" || it.startsWith("image/") },
+            // vLLM reports the serving limit in max_model_len; OpenCode reports the
+            // limit it serves in limit.context. Do not use max_context_length or
+            // n_ctx_train: those may describe training, not server settings.
+            contextLength = model.positiveInt("max_model_len")
+                ?: model.obj("limit")?.positiveInt("context"),
         )
     }
 }

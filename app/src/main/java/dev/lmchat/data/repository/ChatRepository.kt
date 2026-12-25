@@ -402,6 +402,7 @@ class ChatRepository(
                         }
                     }
                 },
+                sessionId = conversation.id,
             )
             if (stopRequested.get()) stream.source?.cancel()
 

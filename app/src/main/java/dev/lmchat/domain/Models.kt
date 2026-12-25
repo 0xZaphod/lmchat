@@ -20,6 +20,16 @@ data class ModelMetadata(
     val contextLength: Int? = null,
 )
 
+/** True when [host] is a full HTTP(S) URL, which owns its scheme and port. */
+fun isFullUrl(host: String): Boolean {
+    val address = host.trim()
+    return address.startsWith("https://", true) || address.startsWith("http://", true)
+}
+
+/** Address shown to the user: a full URL as entered, a bare host with its port. */
+fun serverAddress(host: String, port: Int): String =
+    if (isFullUrl(host)) host.trim().trimEnd('/') else "${host.trim()}:$port"
+
 /** Full URLs supply their own port; bare hosts require a separate valid port. */
 fun serverPort(host: String, portText: String): Int? {
     val address = host.trim()

@@ -17,8 +17,16 @@ data class ModelDto(
     @SerialName("object") val modelObject: String? = null,
     val owned_by: String? = null,
     val display_name: String? = null,
+    val type: String? = null,
 ) {
+    /** Embedding and decision models are listed by some gateways (OpenCode) but cannot chat. */
+    val isChatModel: Boolean get() = type?.lowercase() !in NON_CHAT_TYPES
+
     val displayId: String get() = display_name ?: id
+
+    private companion object {
+        val NON_CHAT_TYPES = setOf("embedding", "embeddings", "decision")
+    }
 }
 
 @Serializable

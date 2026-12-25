@@ -116,6 +116,8 @@ import dev.lmchat.domain.Attachment
 import dev.lmchat.domain.AttachmentKind
 import dev.lmchat.domain.ConnectionStatus
 import dev.lmchat.domain.ServerInfo
+import dev.lmchat.domain.isFullUrl
+import dev.lmchat.domain.serverAddress
 import dev.lmchat.domain.serverPort
 import dev.lmchat.domain.ServerType
 import dev.lmchat.domain.UiMessage
@@ -1255,10 +1257,12 @@ private fun ServerDialog(
                         ),
                     )
                     TextField(
-                        value = port,
+                        value = if (isFullUrl(host)) serverPort(host, port)?.toString().orEmpty() else port,
                         onValueChange = { port = it.filter(Char::isDigit) },
                         label = { Text("Port") },
                         placeholder = { Text("1234") },
+                        enabled = !isFullUrl(host),
+                        supportingText = if (isFullUrl(host)) {{ Text("Set by the URL") }} else null,
                         singleLine = true,
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default.copy(
                             keyboardType = KeyboardType.Number,
@@ -1290,11 +1294,11 @@ private fun ServerDialog(
                             ) {
                                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
                                     Text(
-                                        saved.name.ifBlank { "${saved.host}:${saved.port}" },
+                                        saved.name.ifBlank { serverAddress(saved.host, saved.port) },
                                         style = MaterialTheme.typography.titleSmall,
                                     )
                                     Text(
-                                        "${saved.host}:${saved.port}",
+                                        serverAddress(saved.host, saved.port),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

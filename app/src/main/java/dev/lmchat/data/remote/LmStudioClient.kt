@@ -1,5 +1,6 @@
 package dev.lmchat.data.remote
 
+import dev.lmchat.BuildConfig
 import dev.lmchat.domain.ServerInfo
 import dev.lmchat.domain.ServerProbeResult
 import kotlinx.coroutines.Dispatchers
@@ -7,6 +8,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -57,7 +59,7 @@ class LmStudioClient(private val client: OkHttpClient) {
                     return@withContext ServerProbeResult(
                         reachable = true,
                         isCompatible = true,
-                        models = models.map { it.id },
+                        models = models.filter { it.isChatModel }.map { it.id },
                     )
                 } catch (e: Exception) {
                     // Port is open and returned 200, but not an OpenAI-compatible model list.
@@ -86,6 +88,7 @@ class LmStudioClient(private val client: OkHttpClient) {
         onComplete: (String) -> Unit,
         onError: (Throwable) -> Unit,
         onContextTokens: (Int) -> Unit = {},
+        sessionId: String? = null,
     ): EventSource {
         val json = request.toJsonString()
         val okRequest = Request.Builder()
@@ -94,6 +97,9 @@ class LmStudioClient(private val client: OkHttpClient) {
             .apply {
                 server.apiKey?.takeIf { it.isNotBlank() }?.let { header("Authorization", "Bearer $it") }
                 header("Accept", "text/event-stream")
+                // OpenCode Go routes and caches by a stable per-conversation ID;
+                // other servers ignore the header.
+                sessionId?.takeIf { it.isNotBlank() }?.let { header(SESSION_HEADER, it) }
             }
             .build()
 
@@ -195,8 +201,17 @@ class LmStudioClient(private val client: OkHttpClient) {
     }
 
     companion object {
+        const val SESSION_HEADER = "x-opencode-session"
+        val USER_AGENT = "LMChat/${BuildConfig.VERSION_NAME}"
+
+        /** Identify the app rather than the HTTP library; OpenCode Go requires it. */
+        private val userAgent = Interceptor { chain ->
+            chain.proceed(chain.request().newBuilder().header("User-Agent", USER_AGENT).build())
+        }
+
         fun buildClient(timeoutSeconds: Long = 30L): OkHttpClient =
             OkHttpClient.Builder()
+                .addInterceptor(userAgent)
                 .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
                 .readTimeout(0, TimeUnit.SECONDS) // SSE streams stay open
                 .writeTimeout(60, TimeUnit.SECONDS)
@@ -206,6 +221,7 @@ class LmStudioClient(private val client: OkHttpClient) {
         /** Separate client with a short timeout used by the network scanner. */
         fun buildScannerClient(): OkHttpClient =
             OkHttpClient.Builder()
+                .addInterceptor(userAgent)
                 .connectTimeout(1, TimeUnit.SECONDS)
                 .readTimeout(3, TimeUnit.SECONDS)
                 .writeTimeout(3, TimeUnit.SECONDS)

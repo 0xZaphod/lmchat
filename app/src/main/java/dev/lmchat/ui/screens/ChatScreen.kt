@@ -19,6 +19,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -94,25 +95,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
@@ -393,17 +401,6 @@ fun ChatScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            ContextUsageIndicator(
-                estimatedTokens = estimateContextTokens(
-                    systemPrompt = conversation?.systemPrompt,
-                    messages = messages,
-                    pendingAttachments = pending,
-                ),
-                exactContextTokens = currentContextTokens,
-                contextTokensEstimated = contextTokensEstimated,
-                contextLimit = contextLimit,
-                contextLimitLoading = contextLimitLoading,
-            )
             if (server?.type == ServerType.OPENCODE_GO) {
                 goUsage?.let { usage ->
                     GoUsageIndicator(usage = usage, onRefresh = viewModel::refreshGoUsage)
@@ -415,19 +412,7 @@ fun ChatScreen(
                     modifier = Modifier.fillMaxSize().nestedScroll(messageScrollConnection),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 16.dp),
                 ) {
-                    if (messages.isEmpty()) {
-                        item {
-                            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp)) {
-                                Text(
-                                    "Start the conversation — the model will stream its reply here.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.align(Alignment.Center),
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                        }
-                    }
+
                     itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
                         val canRetry = index == messages.lastIndex &&
                             message.isAssistant &&
@@ -502,6 +487,19 @@ fun ChatScreen(
                 canOverrideImages = server != null && selectedModel != null,
                 onAllowImagesChange = viewModel::setAllowImages,
                 onAttachMenuDismiss = { showAttachMenu = false },
+                contextRing = {
+                    ContextRing(
+                        estimatedTokens = estimateContextTokens(
+                            systemPrompt = conversation?.systemPrompt,
+                            messages = messages,
+                            pendingAttachments = pending,
+                        ),
+                        exactContextTokens = currentContextTokens,
+                        contextTokensEstimated = contextTokensEstimated,
+                        contextLimit = contextLimit,
+                        contextLimitLoading = contextLimitLoading,
+                    )
+                },
                 onPickImage = {
                     showAttachMenu = false
                     launchPickerAfterKeyboardCloses { imagePicker.launch("image/*") }
@@ -717,35 +715,104 @@ private fun estimateContextTokens(
 }
 
 @Composable
-private fun ContextUsageIndicator(
+private fun ContextRing(
     estimatedTokens: Int,
     exactContextTokens: Int?,
     contextTokensEstimated: Boolean,
     contextLimit: Int?,
     contextLimitLoading: Boolean,
 ) {
+    var open by remember { mutableStateOf(false) }
     val usedTokens = exactContextTokens ?: estimatedTokens
     val approximate = exactContextTokens == null || contextTokensEstimated
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(8.dp),
-    ) {
-        Text(
-            text = if (contextLimit != null && contextLimit > 0) {
-                "Context: ${if (approximate) "~" else ""}" +
-                    "${formatTokens(usedTokens)} / ${formatTokens(contextLimit)} tokens"
-            } else {
-                "Context: ${if (approximate) "~" else ""}" +
-                    "${formatTokens(usedTokens)} tokens · " +
-                    if (contextLimitLoading) "loading limit…" else "limit unavailable"
-            },
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        )
+    val hasLimit = contextLimit != null && contextLimit > 0
+    val percent = if (hasLimit) {
+        ((usedTokens.toDouble() / contextLimit) * 100).roundToInt().coerceAtLeast(0)
+    } else null
+    val progressColor = when {
+        percent == null -> MaterialTheme.colorScheme.outlineVariant
+        percent >= 90 -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val trackColor = MaterialTheme.colorScheme.outlineVariant
+    val label = percent?.let { "$it%" } ?: "—"
+
+    Box {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = if (percent != null) {
+                        "Context $percent percent used. Tap for exact token counts"
+                    } else "Context usage unknown limit. Tap for exact token counts"
+                }
+                .clickable { open = true },
+        ) {
+            Canvas(Modifier.size(28.dp)) {
+                val strokeWidth = 3.dp.toPx()
+                val radius = (size.minDimension - strokeWidth) / 2
+                drawCircle(color = trackColor, radius = radius, style = Stroke(width = strokeWidth))
+                if (percent != null && percent > 0) {
+                    drawArc(
+                        color = progressColor,
+                        startAngle = -90f,
+                        sweepAngle = 360f * (percent.coerceIn(0, 100) / 100f),
+                        useCenter = false,
+                        topLeft = Offset(center.x - radius, center.y - radius),
+                        size = Size(radius * 2, radius * 2),
+                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+                    )
+                }
+            }
+            Text(
+                text = label,
+                fontSize = if (label.length >= 4) 7.sp else 8.sp,
+                lineHeight = 9.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        androidx.compose.material3.DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+        ) {
+            Column(
+                Modifier
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .widthIn(min = 210.dp),
+            ) {
+                Text(
+                    "Context",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.height(4.dp))
+                val prefix = if (approximate) "~" else ""
+                Text(
+                    text = if (hasLimit) {
+                        "${prefix}${formatTokens(usedTokens)} / ${formatTokens(contextLimit)} tokens"
+                    } else {
+                        "${prefix}${formatTokens(usedTokens)} tokens used"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (hasLimit) {
+                        if (approximate) "Estimated from message size" else "Reported by server"
+                    } else {
+                        if (contextLimitLoading) "Context limit loading…" else "Context limit unavailable"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
@@ -814,6 +881,7 @@ private fun InputBar(
     canOverrideImages: Boolean,
     onAllowImagesChange: (Boolean) -> Unit,
     onAttachMenuDismiss: () -> Unit,
+    contextRing: @Composable () -> Unit,
     onPickImage: () -> Unit,
     onTakePhoto: () -> Unit,
     onPickDocument: () -> Unit,
@@ -876,17 +944,18 @@ private fun InputBar(
                 }
             }
             Spacer(Modifier.width(4.dp))
-            Box(
-                Modifier
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(20.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
             ) {
                 androidx.compose.foundation.text.BasicTextField(
                     value = text,
                     onValueChange = onTextChange,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                     cursorBrush = Brush.linearGradient(
                         listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary),
                         androidx.compose.ui.geometry.Offset.Zero,
@@ -911,6 +980,7 @@ private fun InputBar(
                     }
                     innerTextField()
                 }
+                contextRing()
             }
             Spacer(Modifier.width(4.dp))
             if (isStreaming) {

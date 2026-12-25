@@ -114,12 +114,16 @@ class ServerCompatibilityTest {
         assertNull(MetadataParser.generic(root, "missing"))
     }
 
-    @Test fun tokenFormattingUsesMOnlyAtOneMillion() {
-        assertEquals("999", formatTokens(999))
-        assertEquals("128.0k", formatTokens(128_000))
-        assertEquals("262.1k", formatTokens(262_144))
+    @Test fun compactTokenFormattingUsesWholeKAndM() {
+        assertEquals("500", formatTokens(500))
+        assertEquals("1k", formatTokens(1_000))
+        assertEquals("15k", formatTokens(15_000))
+        assertEquals("262k", formatTokens(262_144))
         assertEquals("1M", formatTokens(1_000_000))
         assertEquals("1.5M", formatTokens(1_500_000))
+    }
+
+    @Test fun durationFormattingIsHumanReadable() {
         assertEquals("2h 10m", formatDurationShort(7_800))
         assertEquals("1d 1h", formatDurationShort(90_000))
         assertEquals("45s", formatDurationShort(45))

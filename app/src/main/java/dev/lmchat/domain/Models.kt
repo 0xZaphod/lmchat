@@ -1,6 +1,7 @@
 package dev.lmchat.domain
 
 import java.util.UUID
+import kotlin.math.roundToInt
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
@@ -54,11 +55,11 @@ fun serverPort(host: String, portText: String): Int? {
     return portText.toIntOrNull()?.takeIf { it in 1..65535 }
 }
 
-/** Compact token count: k below 1M, M at 1M and above. */
+/** Compact token count: whole k below 1M (15k, 262k), M at 1M and above (1M, 1.5M). */
 fun formatTokens(tokens: Int): String = when {
     tokens >= 1_000_000 ->
         "${"%.1f".format(java.util.Locale.US, tokens / 1_000_000f).removeSuffix(".0")}M"
-    tokens >= 1_000 -> "${"%.1f".format(java.util.Locale.US, tokens / 1_000f)}k"
+    tokens >= 1_000 -> "${(tokens / 1_000f).roundToInt()}k"
     else -> tokens.toString()
 }
 

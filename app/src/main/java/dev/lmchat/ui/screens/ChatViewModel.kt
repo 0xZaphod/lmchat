@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import dev.lmchat.AppContainer
 import dev.lmchat.data.local.ConversationEntity
 import dev.lmchat.data.local.ServerEntity
+import dev.lmchat.data.remote.GoUsage
 import dev.lmchat.domain.Attachment
 import dev.lmchat.domain.AttachmentKind
 import dev.lmchat.domain.ConnectionStatus
@@ -84,6 +85,22 @@ class ChatViewModel(
     /** Current web tool activity ("Searching the web…"), null when idle. */
     private val _toolStatus = MutableStateFlow<String?>(null)
     val toolStatus: StateFlow<String?> = _toolStatus.asStateFlow()
+
+    /** OpenCode Go 5h/weekly/monthly meters; only populated for Go servers. */
+    private val _goUsage = MutableStateFlow<GoUsage?>(null)
+    val goUsage: StateFlow<GoUsage?> = _goUsage.asStateFlow()
+    private var goUsageJob: Job? = null
+
+    fun refreshGoUsage() {
+        if (server.value?.type != ServerType.OPENCODE_GO) return
+        goUsageJob?.cancel()
+        goUsageJob = viewModelScope.launch {
+            val s = serverFlow.first()
+            if (s?.type != ServerType.OPENCODE_GO) return@launch
+            val usage = container.client.goUsage(s)
+            if (usage != null && serverFlow.first() == s) _goUsage.value = usage
+        }
+    }
 
     fun notice(text: String) {
         noticeJob?.cancel()
@@ -196,6 +213,11 @@ class ChatViewModel(
     }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     init {
+        viewModelScope.launch {
+            server.collectLatest { s ->
+                if (s?.type == ServerType.OPENCODE_GO) refreshGoUsage() else _goUsage.value = null
+            }
+        }
         viewModelScope.launch {
             combine(server, selectedModel) { s, model -> s to model }.collectLatest { (s, model) ->
                 metadataResult.value = null
@@ -332,6 +354,7 @@ class ChatViewModel(
                 // LM Studio may JIT-load a model on its first request. Once it
                 // has loaded, /api/v1/models can report the configured context.
                 refreshContextLimit()
+                refreshGoUsage()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -393,6 +416,7 @@ class ChatViewModel(
                 liveText.value = liveText.value - assistantId
                 liveReasoning.value = liveReasoning.value - assistantId
                 refreshContextLimit()
+                refreshGoUsage()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -505,6 +529,7 @@ class ChatViewModel(
                 liveText.value = liveText.value - assistantId
                 liveReasoning.value = liveReasoning.value - assistantId
                 refreshContextLimit()
+                refreshGoUsage()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

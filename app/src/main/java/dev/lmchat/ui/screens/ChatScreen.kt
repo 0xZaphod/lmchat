@@ -105,7 +105,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -116,12 +119,15 @@ import coil.compose.AsyncImage
 import dev.lmchat.ui.components.AssistantMarkdown
 import dev.lmchat.ui.theme.LMConnectionOk
 import dev.lmchat.LMChatApplication
+import dev.lmchat.data.remote.GoUsage
 import dev.lmchat.data.util.AttachmentImportException
 import dev.lmchat.data.util.AttachmentFactory
 import dev.lmchat.domain.Attachment
 import dev.lmchat.domain.AttachmentKind
 import dev.lmchat.domain.ConnectionStatus
 import dev.lmchat.domain.ServerInfo
+import dev.lmchat.domain.formatDurationShort
+import dev.lmchat.domain.formatTokens
 import dev.lmchat.domain.isFullUrl
 import dev.lmchat.domain.serverAddress
 import dev.lmchat.domain.serverPort
@@ -131,6 +137,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import java.io.ByteArrayInputStream
 import java.io.File
 
@@ -165,6 +172,7 @@ fun ChatScreen(
     val contextLimitLoading by viewModel.contextLimitLoading.collectAsState()
     val currentContextTokens by viewModel.currentContextTokens.collectAsState()
     val contextTokensEstimated by viewModel.contextTokensEstimated.collectAsState()
+    val goUsage by viewModel.goUsage.collectAsState()
     val server by viewModel.server.collectAsState()
     val connection by viewModel.connection.collectAsState()
 
@@ -396,6 +404,11 @@ fun ChatScreen(
                 contextLimit = contextLimit,
                 contextLimitLoading = contextLimitLoading,
             )
+            if (server?.type == ServerType.OPENCODE_GO) {
+                goUsage?.let { usage ->
+                    GoUsageIndicator(usage = usage, onRefresh = viewModel::refreshGoUsage)
+                }
+            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 LazyColumn(
                     state = listState,
@@ -736,8 +749,55 @@ private fun ContextUsageIndicator(
     }
 }
 
-private fun formatTokens(tokens: Int): String =
-    if (tokens >= 1_000) "${"%.1f".format(tokens / 1_000f)}k" else tokens.toString()
+@Composable
+private fun GoUsageIndicator(usage: GoUsage, onRefresh: () -> Unit) {
+    val windows = listOf(
+        "5h" to usage.rolling,
+        "Week" to usage.weekly,
+        "Month" to usage.monthly,
+    ).mapNotNull { (label, window) -> window?.let { label to it } }
+    if (windows.isEmpty()) return
+    val errorColor = MaterialTheme.colorScheme.error
+    val normalColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val text = buildAnnotatedString {
+        append("Go used: ")
+        windows.forEachIndexed { index, (label, window) ->
+            if (index > 0) append("  ·  ")
+            withStyle(SpanStyle(color = if (window.rateLimited) errorColor else normalColor)) {
+                append("$label ${(window.percent ?: 0.0).roundToInt()}%")
+            }
+        }
+        val limited = windows.firstOrNull { it.second.rateLimited }?.second
+        if (limited != null) {
+            val secondsLeft = runCatching {
+                java.time.Duration.between(
+                    java.time.Instant.now(),
+                    java.time.Instant.parse(limited.resetsAt),
+                ).seconds
+            }.getOrNull()
+            withStyle(SpanStyle(color = errorColor)) {
+                val whenText = if (secondsLeft != null && secondsLeft > 0) {
+                    "in ${formatDurationShort(secondsLeft)}"
+                } else "soon"
+                append("  ·  resets $whenText")
+            }
+        }
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .clickable(onClick = onRefresh),
+        shape = RoundedCornerShape(8.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+    }
+}
 
 @Composable
 private fun InputBar(

@@ -2,6 +2,8 @@ package dev.lmchat.data.remote
 
 import dev.lmchat.domain.Attachment
 import dev.lmchat.domain.AttachmentKind
+import dev.lmchat.domain.formatDurationShort
+import dev.lmchat.domain.formatTokens
 import dev.lmchat.domain.serverAddress
 import dev.lmchat.domain.serverPort
 import dev.lmchat.domain.ServerInfo
@@ -110,6 +112,52 @@ class ServerCompatibilityTest {
         assertEquals(4096, MetadataParser.generic(root, "actual-vision")!!.contextLength)
         assertEquals(false, MetadataParser.generic(root, "text")!!.supportsImages)
         assertNull(MetadataParser.generic(root, "missing"))
+    }
+
+    @Test fun tokenFormattingUsesMOnlyAtOneMillion() {
+        assertEquals("999", formatTokens(999))
+        assertEquals("128.0k", formatTokens(128_000))
+        assertEquals("262.1k", formatTokens(262_144))
+        assertEquals("1M", formatTokens(1_000_000))
+        assertEquals("1.5M", formatTokens(1_500_000))
+        assertEquals("2h 10m", formatDurationShort(7_800))
+        assertEquals("1d 1h", formatDurationShort(90_000))
+        assertEquals("45s", formatDurationShort(45))
+    }
+
+    @Test fun httpErrorMessageUsesProviderMessageAndRetryAfter() {
+        assertEquals(
+            "5-hour usage limit reached. (HTTP 429) Try again in 2h.",
+            LmStudioClient.httpErrorMessage(
+                429,
+                """{"type":"error","error":{"type":"GoUsageLimitError","message":"5-hour usage limit reached."}}""",
+                7_200,
+            ),
+        )
+        assertEquals("HTTP 503", LmStudioClient.httpErrorMessage(503, "<html>Bad gateway</html>", null))
+    }
+
+    @Test fun openCodeGoUsageFetchesMetersWithBearerKey() = runBlocking {
+        MockWebServer().use { mock ->
+            mock.enqueue(MockResponse().setBody(
+                """{"usage":{
+                    "rolling":{"status":"rate-limited","percent":100,"resetsAt":"2026-12-25T22:00:00Z"},
+                    "weekly":{"status":"ok","percent":42.5,"resetsAt":"2026-12-28T00:00:00Z"},
+                    "monthly":{"status":"ok","percent":30}
+                }}""",
+            ))
+            mock.enqueue(MockResponse().setResponseCode(401).setBody("{}"))
+            mock.start()
+            val client = LmStudioClient(LmStudioClient.buildClient())
+            val server = ServerInfo("", 0, "oc_sk_test", ServerType.OPENCODE_GO)
+            val usage = client.goUsage(server, mock.url("/usage").toString())!!
+            assertEquals("Bearer oc_sk_test", mock.takeRequest().getHeader("Authorization"))
+            assertTrue(usage.rolling!!.rateLimited)
+            assertEquals(100.0, usage.rolling!!.percent!!, 0.01)
+            assertEquals(42.5, usage.weekly!!.percent!!, 0.01)
+            assertFalse(usage.monthly!!.rateLimited)
+            assertNull(client.goUsage(server, mock.url("/usage").toString()))
+        }
     }
 
     @Test fun openCodeTypesUseTheirFixedAddress() {

@@ -3,10 +3,13 @@ package dev.lmchat.data.remote
 import dev.lmchat.BuildConfig
 import dev.lmchat.domain.ServerInfo
 import dev.lmchat.domain.ServerProbeResult
+import dev.lmchat.domain.formatDurationShort
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -47,6 +50,33 @@ class LmStudioClient(private val client: OkHttpClient) {
             .callTimeout(12, TimeUnit.SECONDS)
             .build()
         return LmStudioClient(quick).probe(server).models
+    }
+
+    /** OpenCode Go 5-hour / weekly / monthly usage meters; null on error or no key. */
+    suspend fun goUsage(server: ServerInfo, url: String = GO_USAGE_URL): GoUsage? = withContext(Dispatchers.IO) {
+        val key = server.apiKey?.takeIf { it.isNotBlank() } ?: return@withContext null
+        val quick = client.newBuilder()
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $key")
+            .get()
+            .build()
+        try {
+            quick.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val root = JSON.parseToJsonElement(resp.body?.string().orEmpty()) as? JsonObject
+                    ?: return@withContext null
+                val usage = root["usage"] ?: return@withContext null
+                JSON.decodeFromJsonElement(GoUsage.serializer(), usage)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**
@@ -241,13 +271,8 @@ class LmStudioClient(private val client: OkHttpClient) {
                         resp.close()
                         return
                     }
-                    val msg = try {
-                        val body = resp.body?.string().orEmpty()
-                        "HTTP ${resp.code} ${body.take(300)}"
-                    } catch (_: Exception) {
-                        "HTTP ${resp.code}"
-                    }
-                    onError(RuntimeException(msg))
+                    val body = try { resp.body?.string().orEmpty() } catch (_: Exception) { "" }
+                    onError(RuntimeException(httpErrorMessage(resp.code, body, resp.header("Retry-After")?.toLongOrNull())))
                     resp.close()
                     return
                 }
@@ -272,7 +297,19 @@ class LmStudioClient(private val client: OkHttpClient) {
                 .build()
 
         const val SESSION_HEADER = "x-opencode-session"
+        const val GO_USAGE_URL = "https://opencode.ai/inference/go/v1/usage"
         val USER_AGENT = "LMChat/${BuildConfig.VERSION_NAME}"
+
+        /** Readable provider error message plus the server's Retry-After hint, if any. */
+        internal fun httpErrorMessage(code: Int, body: String, retryAfterSeconds: Long?): String {
+            val parsed = runCatching { JSON.parseToJsonElement(body.take(4_000)).jsonObject["error"] }.getOrNull()
+            val serverMessage = (parsed as? JsonObject)?.get("message")?.let { (it as? JsonPrimitive)?.contentOrNull }
+                ?: (parsed as? JsonPrimitive)?.contentOrNull
+            val base = serverMessage?.takeIf { it.isNotBlank() }?.let { "$it (HTTP $code)" } ?: "HTTP $code"
+            val retry = retryAfterSeconds?.takeIf { it > 0 }
+                ?.let { " Try again in ${formatDurationShort(it)}." }.orEmpty()
+            return base + retry
+        }
 
         /** Identify the app rather than the HTTP library; OpenCode Go requires it. */
         private val userAgent = Interceptor { chain ->

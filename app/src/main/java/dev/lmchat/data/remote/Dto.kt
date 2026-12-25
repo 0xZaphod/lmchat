@@ -124,6 +124,23 @@ data class Usage(
         get() = total_tokens ?: prompt_tokens?.let { prompt -> completion_tokens?.let { prompt + it } }
 }
 
+/** OpenCode Go 5-hour / weekly / monthly meters from GET /inference/go/v1/usage. */
+@Serializable
+data class GoUsage(
+    val rolling: GoUsageWindow? = null,
+    val weekly: GoUsageWindow? = null,
+    val monthly: GoUsageWindow? = null,
+)
+
+@Serializable
+data class GoUsageWindow(
+    val status: String = "ok",
+    val percent: Double? = null,
+    val resetsAt: String? = null,
+) {
+    val rateLimited: Boolean get() = status == "rate-limited"
+}
+
 /* ---------- Request builders ---------- */
 
 @Serializable

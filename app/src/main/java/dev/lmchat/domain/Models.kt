@@ -54,6 +54,28 @@ fun serverPort(host: String, portText: String): Int? {
     return portText.toIntOrNull()?.takeIf { it in 1..65535 }
 }
 
+/** Compact token count: k below 1M, M at 1M and above. */
+fun formatTokens(tokens: Int): String = when {
+    tokens >= 1_000_000 ->
+        "${"%.1f".format(java.util.Locale.US, tokens / 1_000_000f).removeSuffix(".0")}M"
+    tokens >= 1_000 -> "${"%.1f".format(java.util.Locale.US, tokens / 1_000f)}k"
+    else -> tokens.toString()
+}
+
+/** Human countdown such as "2h 15m" or "3d 4h". */
+fun formatDurationShort(seconds: Long): String {
+    val s = seconds.coerceAtLeast(0)
+    val d = s / 86_400
+    val h = (s % 86_400) / 3_600
+    val m = (s % 3_600) / 60
+    return when {
+        d > 0 -> if (h > 0) "${d}d ${h}h" else "${d}d"
+        h > 0 -> if (m > 0) "${h}h ${m}m" else "${h}h"
+        m > 0 -> "${m}m"
+        else -> "${s}s"
+    }
+}
+
 /** A server endpoint the user has configured or discovered. */
 data class ServerInfo(
     val host: String,

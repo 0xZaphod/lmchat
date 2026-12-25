@@ -307,8 +307,8 @@ fun SettingsScreen(
                         settings.useServer(updated.info)
                         selectedDefault = updated.host to updated.port
                     }
-                    settings.preferredModel = preferredModel.trim()
-                    settings.systemPrompt = systemPrompt
+                    settings.setPreferredModelFor(updated.info, preferredModel)
+                    settings.setSystemPromptFor(updated.info, systemPrompt)
                     editingServer = null
                     snackbarHostState.showSnackbar("Server updated")
                 }
@@ -327,8 +327,8 @@ fun SettingsScreen(
                     val existing = servers.firstOrNull { it.host.equals(added.host, ignoreCase = true) && it.port == added.port }
                     val serverToSave = if (existing == null) added else added.copy(id = existing.id)
                     serverRepo.save(serverToSave)
-                    settings.preferredModel = preferredModel.trim()
-                    settings.systemPrompt = systemPrompt
+                    settings.setPreferredModelFor(serverToSave.info, preferredModel)
+                    settings.setSystemPromptFor(serverToSave.info, systemPrompt)
                     selectDefaultIfNeeded(serverToSave)
                     addingServer = false
                     snackbarHostState.showSnackbar("Server added")
@@ -355,8 +355,12 @@ private fun EditServerDialog(
     var type by remember(key) { mutableStateOf(server?.info?.type ?: settings.serverType) }
     // A new server starts blank: another server's limit or model rarely applies to it.
     var contextLimitText by remember(key) { mutableStateOf(server?.contextLimitOverride?.toString().orEmpty()) }
-    var preferredModel by remember(key) { mutableStateOf(if (server == null) "" else settings.preferredModel) }
-    var systemPrompt by remember(key) { mutableStateOf(settings.systemPrompt) }
+    var preferredModel by remember(key) {
+        mutableStateOf(server?.let { settings.preferredModelFor(it.info) }.orEmpty())
+    }
+    var systemPrompt by remember(key) {
+        mutableStateOf(server?.let { settings.systemPromptFor(it.info) }.orEmpty())
+    }
     var availableModels by remember(key) { mutableStateOf<List<String>>(emptyList()) }
     var modelsLoading by remember(key) { mutableStateOf(false) }
     var modelsExpanded by remember(key) { mutableStateOf(false) }
@@ -398,6 +402,11 @@ private fun EditServerDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
                 ServerTypePicker(type) { selected ->
+                    if (type.fixedUrl != null || portText.toIntOrNull() == type.defaultPort ||
+                        portText.toIntOrNull() !in 1..65535
+                    ) {
+                        portText = selected.defaultPort.toString()
+                    }
                     host = selected.hostAfterSwitchFrom(type, host)
                     // A key belongs to one provider; never carry it to or from a hosted one.
                     if (selected != type && (selected.fixedUrl != null || type.fixedUrl != null)) apiKey = ""
@@ -469,7 +478,6 @@ private fun EditServerDialog(
                             id = "srv_${host.trim()}_${port}", name = name.trim(), host = host.trim(), port = port!!,
                             apiKey = null, createdAt = System.currentTimeMillis(),
                         )).copy(
-                            id = "srv_${host.trim()}_${port}",
                             name = name.trim().ifBlank { if (type.fixedUrl != null) type.label else serverAddress(host, port!!) },
                             host = host.trim(),
                             port = port!!,

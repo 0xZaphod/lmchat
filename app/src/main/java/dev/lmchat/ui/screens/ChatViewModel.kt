@@ -252,7 +252,7 @@ class ChatViewModel(
             }
             // Explicit tags/aliases may be accepted by the server without being
             // advertised in /v1/models (for example a registry tag for DFlash).
-            val preferred = settings.preferredModel.trim().takeIf { it.isNotEmpty() }
+            val preferred = settings.preferredModelFor(s).trim().takeIf { it.isNotEmpty() }
             models.value = (listOfNotNull(preferred) + result.models).distinct()
             // Keep the selection if the model still exists, otherwise pick first.
             val current = selectedModel.value
@@ -320,7 +320,7 @@ class ChatViewModel(
             return false
         }
         val model = selectedModel.value
-            ?: settings.preferredModel.takeIf { it.isNotBlank() }
+            ?: settings.preferredModelFor(s).takeIf { it.isNotBlank() }
         if (model == null) {
             notice("No model available — connect to the server and pick one.")
             return false
@@ -384,7 +384,7 @@ class ChatViewModel(
             return
         }
         val model = selectedModel.value
-            ?: settings.preferredModel.takeIf { it.isNotBlank() }
+            ?: settings.preferredModelFor(s).takeIf { it.isNotBlank() }
             ?: run {
                 notice("No model available — connect to the server and pick one.")
                 return
@@ -495,7 +495,7 @@ class ChatViewModel(
             return
         }
         val model = selectedModel.value
-            ?: settings.preferredModel.takeIf { it.isNotBlank() }
+            ?: settings.preferredModelFor(s).takeIf { it.isNotBlank() }
             ?: run {
                 notice("No model available — connect to the server and pick one.")
                 return

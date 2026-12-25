@@ -55,8 +55,8 @@ class ChatListViewModel(private val container: AppContainer) : ViewModel() {
             }
             val conv = repo.createConversation(
                 server = server,
-                model = settings.preferredModel.takeIf { it.isNotBlank() },
-                systemPrompt = settings.systemPrompt,
+                model = server?.let { settings.preferredModelFor(it).ifBlank { null } },
+                systemPrompt = server?.let { settings.systemPromptFor(it) },
             )
             onCreated(conv.id)
         }

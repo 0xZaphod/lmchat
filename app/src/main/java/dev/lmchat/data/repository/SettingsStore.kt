@@ -71,14 +71,49 @@ class SettingsStore(context: Context) {
             .putInt("context_limit_override", server.contextLimitOverride ?: 0).apply()
     }
 
-    /** Model to prefer when starting a new chat (blank = auto-pick first). */
-    var preferredModel: String
-        get() = prefs.getString(KEY_MODEL, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_MODEL, value).apply()
+    /** Model to prefer on this server for new chats (blank = auto-pick first). */
+    fun preferredModelFor(server: ServerInfo): String =
+        prefs.getString(modelKey(server), "") ?: ""
 
-    var systemPrompt: String
-        get() = prefs.getString(KEY_SYSTEM_PROMPT, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_SYSTEM_PROMPT, value).apply()
+    fun setPreferredModelFor(server: ServerInfo, value: String) {
+        prefs.edit().putString(modelKey(server), value.trim()).apply()
+    }
+
+    fun systemPromptFor(server: ServerInfo): String =
+        prefs.getString(promptKey(server), "") ?: ""
+
+    fun setSystemPromptFor(server: ServerInfo, value: String) {
+        prefs.edit().putString(promptKey(server), value).apply()
+    }
+
+    init {
+        // Move pre-scoped global defaults onto the current default server once.
+        val base = serverInfo().baseUrl.removeSuffix("/v1")
+        val legacyModel = prefs.getString(KEY_MODEL, null)
+        val legacyPrompt = prefs.getString(KEY_SYSTEM_PROMPT, null)
+        if (legacyModel != null || legacyPrompt != null) {
+            val edit = prefs.edit()
+            if (legacyModel != null) {
+                if (!prefs.contains("preferred_model_$base")) {
+                    edit.putString("preferred_model_$base", legacyModel)
+                }
+                edit.remove(KEY_MODEL)
+            }
+            if (legacyPrompt != null) {
+                if (!prefs.contains("system_prompt_$base")) {
+                    edit.putString("system_prompt_$base", legacyPrompt)
+                }
+                edit.remove(KEY_SYSTEM_PROMPT)
+            }
+            edit.apply()
+        }
+    }
+
+    private fun modelKey(server: ServerInfo) =
+        "preferred_model_${server.baseUrl.removeSuffix("/v1")}"
+
+    private fun promptKey(server: ServerInfo) =
+        "system_prompt_${server.baseUrl.removeSuffix("/v1")}"
 
     /** Off by default: adds tools to requests and lets the model search/read pages. */
     var webSearchEnabled: Boolean

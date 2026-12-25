@@ -886,17 +886,15 @@ private fun InputBar(
     onTakePhoto: () -> Unit,
     onPickDocument: () -> Unit,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .imePadding()
+            .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         Row(
-            Modifier
-                .fillMaxWidth()
-                .imePadding(),
-            verticalAlignment = Alignment.Bottom,
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Box {
                 IconButton(onClick = onAttachClick) {

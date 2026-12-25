@@ -12,27 +12,27 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
-import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -87,6 +87,7 @@ fun SettingsScreen(
     var addingServer by remember { mutableStateOf(false) }
     var selectedDefault by remember { mutableStateOf(settings.host to settings.port) }
     var webSearch by remember { mutableStateOf(settings.webSearchEnabled) }
+    var scannerExpanded by remember { mutableStateOf(false) }
     val showThinking by settings.showThinking.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -124,92 +125,89 @@ fun SettingsScreen(
             contentPadding = PaddingValues(
                 start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-
             item {
-                Card {
-                    Column(Modifier.padding(12.dp)) {
-                        ScannerSection(onServerSaved = ::selectDefaultIfNeeded)
-                    }
-                }
-            }
-
-            item {
-                Button(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { addingServer = true },
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Add server manually")
-                }
-            }
-
-            item {
-                Card {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SectionTitle("Saved servers", Icons.Default.Dns)
-                        if (servers.isEmpty()) {
-                            Text(
-                                text = "No saved servers yet. Scan for a server or add one manually.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else {
-                            servers.forEach { server ->
-                                val isDefault = selectedDefault.first.equals(server.host, ignoreCase = true) && selectedDefault.second == server.port
-                                Card(
-                                    colors = androidx.compose.material3.CardDefaults.cardColors(
-                                        containerColor = if (isDefault) MaterialTheme.colorScheme.primaryContainer
-                                        else MaterialTheme.colorScheme.surface,
-                                    ),
-                                ) {
-                                    Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                Column {
+                    SectionHeader("Servers")
+                    Card {
+                        Column {
+                            if (servers.isEmpty()) {
+                                Text(
+                                    "No saved servers yet. Add one below or scan your network.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(16.dp),
+                                )
+                            }
+                            servers.forEachIndexed { index, server ->
+                                if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                                val isDefault = selectedDefault.first.equals(server.host, ignoreCase = true) &&
+                                    selectedDefault.second == server.port
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            settings.useServer(server.info)
+                                            selectedDefault = server.host to server.port
+                                        }
+                                        .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        if (isDefault) Text("Default", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                ) {
+                                    Column(Modifier.weight(1f)) {
                                         Text(
                                             text = server.name.ifBlank { serverAddress(server.host, server.port) },
                                             style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = serverAddress(server.host, server.port),
+                                            text = if (isDefault) {
+                                                "Default · ${serverAddress(server.host, server.port)}"
+                                            } else serverAddress(server.host, server.port),
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (isDefault) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    OutlinedButton(
-                                        onClick = {
-                                            settings.useServer(server.info)
-                                            selectedDefault = server.host to server.port
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("Default server updated")
-                                            }
-                                        },
-                                    ) {
-                                        Text("Use")
-                                    }
                                     IconButton(onClick = { editingServer = server }) {
-                                        Icon(Icons.Default.Edit, contentDescription = "Edit ${server.name}")
+                                        Icon(
+                                            Icons.Default.Edit,
+                                            contentDescription = "Edit ${server.name}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
-                                    IconButton(
-                                        onClick = { confirmDelete = server },
-                                    ) {
+                                    IconButton(onClick = { confirmDelete = server }) {
                                         Icon(
                                             Icons.Default.Delete,
                                             contentDescription = "Delete",
-                                            tint = MaterialTheme.colorScheme.error,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                 }
-                                }
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { addingServer = true }
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Add,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    "Add server manually",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
                             }
                         }
                     }
@@ -217,37 +215,91 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsToggleCard(
-                    label = "Enable Web Access",
-                    checked = webSearch,
-                    onCheckedChange = {
-                        webSearch = it
-                        settings.webSearchEnabled = it
-                    },
-                )
-            }
-
-            item {
-                SettingsToggleCard(
-                    label = "Expand Thinking",
-                    checked = showThinking,
-                    onCheckedChange = settings::setShowThinking,
-                )
+                Column {
+                    SectionHeader("Chat")
+                    Card {
+                        Column {
+                            SettingsToggleRow(
+                                label = "Enable Web Access",
+                                subtitle = "Let models search and read web pages",
+                                checked = webSearch,
+                                onCheckedChange = {
+                                    webSearch = it
+                                    settings.webSearchEnabled = it
+                                },
+                            )
+                            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                            SettingsToggleRow(
+                                label = "Expand Thinking",
+                                subtitle = "Show full thoughts instead of a one-line preview",
+                                checked = showThinking,
+                                onCheckedChange = settings::setShowThinking,
+                            )
+                        }
+                    }
+                }
             }
 
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SectionTitle("About", Icons.Default.Save)
-                        val updateState by updates.state.collectAsState()
-                        Text("Version ${updates.installedVersion}")
-                        OutlinedButton(onClick = { updates.check(manual = true) }, enabled = !updateState.checking && !updateState.downloading) {
-                            Text(if (updateState.checking) "Checking…" else "Check for updates")
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { scannerExpanded = !scannerExpanded }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Find server on local network", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Scan for local LLM servers over Wi-Fi",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(
+                                if (scannerExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
+                        if (scannerExpanded) {
+                            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                            Box(Modifier.padding(16.dp)) {
+                                ScannerSection(
+                                    onServerSaved = ::selectDefaultIfNeeded,
+                                    showHeader = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
+            item {
+                Column {
+                    SectionHeader("About")
+                    Card {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Version ${updates.installedVersion}",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            val updateState by updates.state.collectAsState()
+                            TextButton(
+                                onClick = { updates.check(manual = true) },
+                                enabled = !updateState.checking && !updateState.downloading,
+                            ) {
+                                Text(if (updateState.checking) "Checking…" else "Check for updates")
+                            }
+                        }
                     }
                 }
             }
@@ -496,52 +548,48 @@ private fun EditServerDialog(
 }
 
 @Composable
-private fun SettingsToggleCard(
+private fun SettingsToggleRow(
     label: String,
+    subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onCheckedChange(!checked) }
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
             Text(
-                label,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                    uncheckedThumbColor = MaterialTheme.colorScheme.outline,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                    uncheckedBorderColor = MaterialTheme.colorScheme.outline,
-                ),
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                uncheckedThumbColor = MaterialTheme.colorScheme.outline,
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+            ),
+        )
     }
 }
 
 @Composable
-private fun SectionTitle(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-        )
-        Text(text, style = MaterialTheme.typography.titleMedium)
-    }
-    Spacer(Modifier.height(4.dp))
+private fun SectionHeader(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+    )
 }

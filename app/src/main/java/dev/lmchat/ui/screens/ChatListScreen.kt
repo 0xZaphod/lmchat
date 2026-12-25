@@ -1,7 +1,8 @@
 package dev.lmchat.ui.screens
 
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,21 +14,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -77,6 +78,9 @@ fun ChatListScreen(
             TopAppBar(
                 title = { Text("LMChat") },
                 actions = {
+                    IconButton(onClick = { viewModel.newChat(onOpenChat) }) {
+                        Icon(Icons.Default.Add, contentDescription = "New chat")
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Default.Settings, contentDescription = "Settings")
                     }
@@ -85,11 +89,6 @@ fun ChatListScreen(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
             )
-        },
-        floatingActionButton = {
-            FloatingActionButton(onClick = { viewModel.newChat(onOpenChat) }) {
-                Icon(Icons.Default.Add, contentDescription = "New chat")
-            }
         },
     ) { padding ->
         if (state.conversations.isEmpty()) {
@@ -106,7 +105,7 @@ fun ChatListScreen(
                 modifier = Modifier
                     .padding(padding)
                     .fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 96.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 items(state.conversations, key = { it.id }) { conv ->
                     ConversationRow(
@@ -115,7 +114,6 @@ fun ChatListScreen(
                         onRename = { renameTarget = conv },
                         onDelete = { deleteTarget = conv },
                     )
-                    HorizontalDivider()
                 }
             }
         }
@@ -183,8 +181,8 @@ private fun EmptyState(
         Icon(
             Icons.AutoMirrored.Filled.Chat,
             contentDescription = null,
-            modifier = Modifier.size(72.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            modifier = Modifier.size(56.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
         )
         Spacer(Modifier.height(16.dp))
         Text(
@@ -194,7 +192,7 @@ private fun EmptyState(
         Spacer(Modifier.height(8.dp))
         Text(
             if (connected) {
-                "Start a conversation with your local model."
+                "Start a conversation."
             } else {
                 "Connect to your model server first, or scan the network to find it."
             },
@@ -210,18 +208,19 @@ private fun EmptyState(
 }
 
 @Composable
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun ConversationRow(
     conversation: ConversationEntity,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onDelete)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -239,24 +238,35 @@ private fun ConversationRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Column(horizontalAlignment = Alignment.End) {
-            Text(
-                text = relativeTime(conversation.updatedAt),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(4.dp))
-            Surface(
-                onClick = { onRename() },
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.size(24.dp),
-            ) {
+        Spacer(Modifier.size(8.dp))
+        Text(
+            text = relativeTime(conversation.updatedAt),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Box {
+            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
                 Icon(
-                    Icons.Default.Edit,
-                    contentDescription = "Rename",
-                    modifier = Modifier.padding(2.dp).size(18.dp),
+                    Icons.Default.MoreVert,
+                    contentDescription = "Chat options",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("Rename") },
+                    onClick = {
+                        menuOpen = false
+                        onRename()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                    onClick = {
+                        menuOpen = false
+                        onDelete()
+                    },
                 )
             }
         }

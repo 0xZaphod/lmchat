@@ -128,6 +128,8 @@ class ChatRepository(
     }
 
     suspend fun deleteConversationIfEmpty(id: String): Boolean = db.withTransaction {
+        // A registered send may not have inserted its first rows yet.
+        if (synchronized(activeStreams) { activeStreams.containsKey(id) }) return@withTransaction false
         if (messages.countByConversation(id) != 0) return@withTransaction false
         if (conversations.getById(id) == null) return@withTransaction false
         conversations.delete(id)

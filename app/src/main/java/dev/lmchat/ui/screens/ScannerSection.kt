@@ -47,7 +47,10 @@ import dev.lmchat.data.local.ServerEntity
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun ScannerSection(onServerSaved: suspend (ServerEntity) -> Unit = {}) {
+fun ScannerSection(
+    onServerSaved: suspend (ServerEntity) -> Unit = {},
+    showHeader: Boolean = true,
+) {
     val context = LocalContext.current
     val container = (context.applicationContext as LMChatApplication).container
     val viewModel: ScannerViewModel = viewModel(factory = ScannerViewModel.factory(container))
@@ -66,13 +69,15 @@ fun ScannerSection(onServerSaved: suspend (ServerEntity) -> Unit = {}) {
     var showCustomSubnet by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Find server", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "Scan your local network for compatible LLM servers.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        if (showHeader) {
+            Text("Find server", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Scan your local network for compatible LLM servers.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Row(verticalAlignment = Alignment.Bottom) {
                 OutlinedTextField(
                     value = portText,
                     onValueChange = {

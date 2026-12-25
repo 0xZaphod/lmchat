@@ -608,7 +608,17 @@ class ChatViewModel(
     fun exitChat(onDone: () -> Unit) {
         if (exitInProgress) return
         exitInProgress = true
-        onDone()
+        viewModelScope.launch {
+            try {
+                repo.deleteConversationIfEmpty(conversationId)
+            } finally {
+                onDone()
+            }
+        }
+    }
+
+    fun renameConversation(title: String) {
+        viewModelScope.launch { repo.renameConversation(conversationId, title) }
     }
 
     fun deleteConversation(onDone: () -> Unit) {

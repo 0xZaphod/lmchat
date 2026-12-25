@@ -1,5 +1,6 @@
 package dev.lmchat.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.Manifest
@@ -8,7 +9,6 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.util.Base64
-import android.widget.Toast
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -32,10 +32,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +50,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ExpandLess
@@ -60,6 +63,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,6 +72,10 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -79,7 +87,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -97,6 +104,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -105,17 +113,16 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -125,7 +132,6 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import dev.lmchat.ui.components.AssistantMarkdown
-import dev.lmchat.ui.theme.LMConnectionOk
 import dev.lmchat.LMChatApplication
 import dev.lmchat.data.remote.GoUsage
 import dev.lmchat.data.util.AttachmentImportException
@@ -184,18 +190,7 @@ fun ChatScreen(
     val server by viewModel.server.collectAsState()
     val connection by viewModel.connection.collectAsState()
 
-    DisposableEffect(conversationId) {
-        onDispose {
-            container.applicationScope.launch {
-                val deleted = container.chatRepository.deleteConversationIfEmpty(conversationId)
-                if (deleted) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context.applicationContext, "Empty chat not saved", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        }
-    }
+    BackHandler { viewModel.exitChat(onBack) }
 
     var editTarget by remember { mutableStateOf<UiMessage?>(null) }
     var editText by remember { mutableStateOf("") }
@@ -204,6 +199,10 @@ fun ChatScreen(
     var text by remember { mutableStateOf("") }
     var showServerDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameText by remember { mutableStateOf("") }
+    var showModelPicker by remember { mutableStateOf(false) }
+    var optionsMenuOpen by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -356,11 +355,36 @@ fun ChatScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        conversation?.title ?: "Chat",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Column(
+                        modifier = Modifier.clickable(enabled = !isStreaming) { showModelPicker = true },
+                    ) {
+                        Text(
+                            conversation?.title ?: "Chat",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                selectedModel ?: "Select model",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (selectedModel == null) MaterialTheme.colorScheme.onSurfaceVariant
+                                    else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Choose model",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 },
                 navigationIcon = {
                     IconButton(onClick = { viewModel.exitChat(onBack) }) {
@@ -368,25 +392,41 @@ fun ChatScreen(
                     }
                 },
                 actions = {
-                    ModelDropdown(
-                        models = models,
-                        selected = selectedModel,
-                        isStreaming = isStreaming,
-                        onSelect = { viewModel.selectModel(it) },
-                    )
                     ConnectionStatusButton(
                         status = connection,
                         onOpenServer = { showServerDialog = true },
                     )
-                    IconButton(onClick = { viewModel.refreshModels() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh models")
-                    }
-                    IconButton(onClick = { showDeleteDialog = true }) {
-                        Icon(
-                            Icons.Outlined.Delete,
-                            contentDescription = "Delete chat",
-                            tint = MaterialTheme.colorScheme.error,
-                        )
+                    Box {
+                        IconButton(onClick = { optionsMenuOpen = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Chat options")
+                        }
+                        DropdownMenu(
+                            expanded = optionsMenuOpen,
+                            onDismissRequest = { optionsMenuOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Choose server") },
+                                onClick = {
+                                    optionsMenuOpen = false
+                                    showServerDialog = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Rename chat") },
+                                onClick = {
+                                    optionsMenuOpen = false
+                                    renameText = conversation?.title.orEmpty()
+                                    showRenameDialog = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete chat", color = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    optionsMenuOpen = false
+                                    showDeleteDialog = true
+                                },
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -399,13 +439,9 @@ fun ChatScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding)
+                .consumeWindowInsets(padding),
         ) {
-            if (server?.type == ServerType.OPENCODE_GO) {
-                goUsage?.let { usage ->
-                    GoUsageIndicator(usage = usage, onRefresh = viewModel::refreshGoUsage)
-                }
-            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 LazyColumn(
                     state = listState,
@@ -498,6 +534,8 @@ fun ChatScreen(
                         contextTokensEstimated = contextTokensEstimated,
                         contextLimit = contextLimit,
                         contextLimitLoading = contextLimitLoading,
+                        goUsage = if (server?.type == ServerType.OPENCODE_GO) goUsage else null,
+                        onRefreshGoUsage = viewModel::refreshGoUsage,
                     )
                 },
                 onPickImage = {
@@ -515,8 +553,6 @@ fun ChatScreen(
                     launchPickerAfterKeyboardCloses(::pickDocument)
                 },
             )
-
-            Spacer(Modifier.navigationBarsPadding())
         }
     }
 
@@ -611,6 +647,48 @@ fun ChatScreen(
             },
         )
     }
+
+    if (showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text("Rename chat") },
+            text = {
+                TextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("Title") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (renameText.isNotBlank()) viewModel.renameConversation(renameText)
+                    showRenameDialog = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showModelPicker) {
+        ModalBottomSheet(
+            onDismissRequest = { showModelPicker = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            ModelPickerContent(
+                models = models,
+                selected = selectedModel,
+                isStreaming = isStreaming,
+                onRefresh = viewModel::refreshModels,
+                onSelect = { model ->
+                    if (!isStreaming) viewModel.selectModel(model)
+                    showModelPicker = false
+                },
+            )
+        }
+    }
 }
 
 /* ==================================================================== */
@@ -620,68 +698,100 @@ private fun ConnectionStatusButton(
     status: ConnectionStatus,
     onOpenServer: () -> Unit,
 ) {
-    val dotColor = when (status) {
-        ConnectionStatus.CONNECTED -> LMConnectionOk
-        ConnectionStatus.ERROR -> MaterialTheme.colorScheme.error
-        ConnectionStatus.CHECKING -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Box(Modifier.size(40.dp).clickable(onClick = onOpenServer)) {
+    // Healthy connections stay quiet; only checking/errors get a status dot.
+    if (status == ConnectionStatus.CONNECTED) return
+    val dotColor = if (status == ConnectionStatus.ERROR) MaterialTheme.colorScheme.error
+        else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onOpenServer)
+            .semantics { contentDescription = "Server connection status" },
+        contentAlignment = Alignment.Center,
+    ) {
         Surface(
             shape = CircleShape,
             color = dotColor,
-            modifier = Modifier.size(14.dp).align(Alignment.Center),
+            modifier = Modifier.size(12.dp),
         ) {}
     }
 }
 
 @Composable
-private fun ModelDropdown(
+private fun ModelPickerContent(
     models: List<String>,
     selected: String?,
     isStreaming: Boolean,
+    onRefresh: () -> Unit,
     onSelect: (String) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        Surface(
-            onClick = { expanded = true },
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-        ) {
-            Row(
-                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    selected ?: "No models",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (selected == null) MaterialTheme.colorScheme.onSurfaceVariant
-                        else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+    var query by remember { mutableStateOf("") }
+    val filtered = if (query.isBlank()) models else models.filter { it.contains(query.trim(), ignoreCase = true) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, bottom = 36.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text("Select model", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            IconButton(onClick = onRefresh, enabled = !isStreaming) {
+                Icon(
+                    Icons.Default.Refresh,
+                    contentDescription = "Refresh models",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
-        DropdownMenu(
-            expanded = expanded && !isStreaming,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier.heightIn(max = 280.dp),
-        ) {
-            models.forEach { model ->
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            model,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+        if (models.size > 12) {
+            Spacer(Modifier.height(4.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Filter models") },
+                singleLine = true,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp)) {
+            if (filtered.isEmpty()) {
+                item {
+                    Text(
+                        if (models.isEmpty()) "No models found" else "No matching models",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                }
+            }
+            items(filtered, key = { it }) { model ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = !isStreaming) { onSelect(model) }
+                        .padding(horizontal = 8.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        model,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (model == selected) {
+                        Spacer(Modifier.width(12.dp))
+                        Icon(
+                            Icons.Default.Check,
+                            contentDescription = "Selected model",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
                         )
-                    },
-                    onClick = {
-                        onSelect(model)
-                        expanded = false
-                    },
-                )
+                    }
+                }
             }
         }
     }
@@ -721,6 +831,8 @@ private fun ContextRing(
     contextTokensEstimated: Boolean,
     contextLimit: Int?,
     contextLimitLoading: Boolean,
+    goUsage: GoUsage?,
+    onRefreshGoUsage: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     val usedTokens = exactContextTokens ?: estimatedTokens
@@ -745,10 +857,13 @@ private fun ContextRing(
                 .clip(CircleShape)
                 .semantics(mergeDescendants = true) {
                     contentDescription = if (percent != null) {
-                        "Context $percent percent used. Tap for exact token counts"
-                    } else "Context usage unknown limit. Tap for exact token counts"
+                        "Context $percent percent used. Tap for details"
+                    } else "Context usage unknown limit. Tap for details"
                 }
-                .clickable { open = true },
+                .clickable {
+                    open = true
+                    if (goUsage != null) onRefreshGoUsage()
+                },
         ) {
             Canvas(Modifier.size(28.dp)) {
                 val strokeWidth = 3.dp.toPx()
@@ -811,58 +926,74 @@ private fun ContextRing(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                val windows = goUsage?.let { usage ->
+                    listOf(
+                        "5h" to usage.rolling,
+                        "Week" to usage.weekly,
+                        "Month" to usage.monthly,
+                    ).mapNotNull { (label, window) -> window?.let { label to it } }
+                }.orEmpty()
+                if (windows.isNotEmpty()) {
+                    // Ticks only while the popup is open so reset countdowns stay current.
+                    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+                    LaunchedEffect(Unit) {
+                        while (true) {
+                            delay(30_000)
+                            now = System.currentTimeMillis()
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "Go limits (used)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = onRefreshGoUsage, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = "Refresh usage",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                    windows.forEach { (label, window) ->
+                        val textColor = if (window.rateLimited) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurface
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(label, style = MaterialTheme.typography.bodySmall, color = textColor)
+                            Text(
+                                "${(window.percent ?: 0.0).roundToInt()}%",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = textColor,
+                            )
+                        }
+                        if (window.rateLimited) {
+                            val secondsLeft = runCatching {
+                                java.time.Duration.between(
+                                    java.time.Instant.ofEpochMilli(now),
+                                    java.time.Instant.parse(window.resetsAt),
+                                ).seconds
+                            }.getOrNull()
+                            Text(
+                                if (secondsLeft != null && secondsLeft > 0) {
+                                    "Resets in ${formatDurationShort(secondsLeft)}"
+                                } else "Resets soon",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
             }
         }
-    }
-}
-
-@Composable
-private fun GoUsageIndicator(usage: GoUsage, onRefresh: () -> Unit) {
-    val windows = listOf(
-        "5h" to usage.rolling,
-        "Week" to usage.weekly,
-        "Month" to usage.monthly,
-    ).mapNotNull { (label, window) -> window?.let { label to it } }
-    if (windows.isEmpty()) return
-    val errorColor = MaterialTheme.colorScheme.error
-    val normalColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val text = buildAnnotatedString {
-        append("Go used: ")
-        windows.forEachIndexed { index, (label, window) ->
-            if (index > 0) append("  ·  ")
-            withStyle(SpanStyle(color = if (window.rateLimited) errorColor else normalColor)) {
-                append("$label ${(window.percent ?: 0.0).roundToInt()}%")
-            }
-        }
-        val limited = windows.firstOrNull { it.second.rateLimited }?.second
-        if (limited != null) {
-            val secondsLeft = runCatching {
-                java.time.Duration.between(
-                    java.time.Instant.now(),
-                    java.time.Instant.parse(limited.resetsAt),
-                ).seconds
-            }.getOrNull()
-            withStyle(SpanStyle(color = errorColor)) {
-                val whenText = if (secondsLeft != null && secondsLeft > 0) {
-                    "in ${formatDurationShort(secondsLeft)}"
-                } else "soon"
-                append("  ·  resets $whenText")
-            }
-        }
-    }
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp)
-            .clickable(onClick = onRefresh),
-        shape = RoundedCornerShape(8.dp),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        )
     }
 }
 
@@ -1198,14 +1329,11 @@ private fun MessageBubble(
     expandThinking: Boolean = false,
 ) {
     val isUser = message.isUser
-    val bubbleColor =
-        if (isUser) MaterialTheme.colorScheme.primaryContainer
-        else MaterialTheme.colorScheme.surfaceVariant
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = 8.dp),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
         // Attachments above the text.
@@ -1271,39 +1399,36 @@ private fun MessageBubble(
         }
 
         if (message.status == "streaming" && message.content.isBlank()) {
-            Column(horizontalAlignment = Alignment.Start) {
+            Column(Modifier.padding(horizontal = 16.dp), horizontalAlignment = Alignment.Start) {
                 TypingIndicator()
                 if (toolStatus != null) {
                     Text(
                         text = toolStatus,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(vertical = 4.dp),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
         } else if (message.content.isNotBlank()) {
-            Surface(
-                color = bubbleColor,
-                shape = RoundedCornerShape(
-                    topStart = 16.dp,
-                    topEnd = 16.dp,
-                    bottomStart = if (isUser) 16.dp else 4.dp,
-                    bottomEnd = if (isUser) 4.dp else 16.dp,
-                ),
-            ) {
-                val contentModifier = Modifier
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .widthIn(max = 560.dp)
-                if (message.isAssistant) {
-                    AssistantMarkdown(message.content, modifier = contentModifier, isScrolling = isScrolling)
-                } else {
+            if (message.isAssistant) {
+                // Assistant replies flow on the canvas like a document, without a bubble.
+                AssistantMarkdown(
+                    message.content,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    isScrolling = isScrolling,
+                )
+            } else {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.widthIn(max = 330.dp),
+                ) {
                     SelectionContainer {
                         Text(
                             text = message.content,
-                            modifier = contentModifier,
-                            color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer
-                                else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                            color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.bodyLarge,
                         )
                     }
@@ -1314,28 +1439,68 @@ private fun MessageBubble(
         if (message.status == "error" && message.error != null) {
             Text(
                 message.error,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.labelLarge,
             )
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (onEdit != null) {
-                IconButton(onClick = onEdit, enabled = actionsEnabled) {
-                    Icon(Icons.Outlined.Edit, contentDescription = "Edit and resend", modifier = Modifier.size(18.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 6.dp),
+        ) {
+            if (message.isAssistant && message.content.isNotBlank()) {
+                var copied by remember { mutableStateOf(false) }
+                val clipboard = LocalClipboardManager.current
+                LaunchedEffect(copied) {
+                    if (copied) {
+                        delay(1500)
+                        copied = false
+                    }
                 }
-            }
-            IconButton(onClick = onRetry ?: onResend, enabled = actionsEnabled) {
-                Icon(
-                    Icons.Default.Refresh,
-                    contentDescription = if (onRetry != null) "Retry reply" else "Regenerate reply",
-                    modifier = Modifier.size(18.dp),
+                BubbleActionIcon(
+                    icon = if (copied) Icons.Default.Check else Icons.Outlined.ContentCopy,
+                    desc = if (copied) "Copied" else "Copy message",
+                    enabled = actionsEnabled,
+                    onClick = {
+                        clipboard.setText(AnnotatedString(message.content))
+                        copied = true
+                    },
                 )
             }
-            IconButton(onClick = onDelete, enabled = actionsEnabled) {
-                Icon(Icons.Outlined.Delete, contentDescription = "Delete message", modifier = Modifier.size(18.dp))
+            if (onEdit != null) {
+                BubbleActionIcon(Icons.Outlined.Edit, "Edit and resend", actionsEnabled, onEdit)
             }
+            BubbleActionIcon(
+                icon = Icons.Default.Refresh,
+                desc = if (onRetry != null) "Retry reply" else "Regenerate reply",
+                enabled = actionsEnabled,
+                onClick = { (onRetry ?: onResend)() },
+            )
+            BubbleActionIcon(Icons.Outlined.Delete, "Delete message", actionsEnabled, onDelete)
         }
+    }
+}
+
+@Composable
+private fun BubbleActionIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    desc: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = desc,
+            modifier = Modifier.size(17.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.4f),
+        )
     }
 }
 
@@ -1353,14 +1518,12 @@ private fun ThinkingBlock(text: String, active: Boolean, expandable: Boolean) {
         (scrollState.value / fadeHeight.toPx()).coerceIn(0f, 1f)
     }
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = Color.Transparent,
         modifier = Modifier
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-            .widthIn(max = 560.dp),
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1425,8 +1588,8 @@ private fun ThinkingBlock(text: String, active: Boolean, expandable: Boolean) {
                                 .background(
                                     Brush.verticalGradient(
                                         listOf(
-                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.85f * topFade),
-                                            MaterialTheme.colorScheme.surface.copy(alpha = 0f),
+                                            MaterialTheme.colorScheme.background.copy(alpha = 0.85f * topFade),
+                                            MaterialTheme.colorScheme.background.copy(alpha = 0f),
                                         ),
                                     ),
                                 ),

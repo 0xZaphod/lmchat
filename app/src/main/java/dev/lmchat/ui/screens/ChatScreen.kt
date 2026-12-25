@@ -741,7 +741,7 @@ private fun ContextRing(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(34.dp)
+                .size(32.dp)
                 .clip(CircleShape)
                 .semantics(mergeDescendants = true) {
                     contentDescription = if (percent != null) {
@@ -948,9 +948,10 @@ private fun InputBar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(20.dp))
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(22.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
+                    .padding(start = 14.dp, end = 6.dp),
             ) {
                 androidx.compose.foundation.text.BasicTextField(
                     value = text,

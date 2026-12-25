@@ -25,7 +25,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -213,13 +212,20 @@ class ChatRepository(
         webTools: Boolean = false,
         onToolActivity: (String?) -> Unit = {},
         onProgress: (assistantId: String, fullText: String) -> Unit,
-    ): String = scope.async(Dispatchers.IO) {
+    ): String {
+    val ready = CompletableDeferred<String>()
+    scope.launch(Dispatchers.IO) {
         val stream = ActiveStream()
-        synchronized(activeStreams) {
-            check(!activeStreams.containsKey(conversation.id)) { "A reply is already being generated for this chat." }
-            activeStreams[conversation.id] = stream
-        }
         val assistantId = UUID.randomUUID().toString()
+        try {
+            synchronized(activeStreams) {
+                check(!activeStreams.containsKey(conversation.id)) { "A reply is already being generated for this chat." }
+                activeStreams[conversation.id] = stream
+            }
+        } catch (error: Exception) {
+            ready.completeExceptionally(error)
+            return@launch
+        }
         try {
             onStreamStart(conversation.id)
             val now = System.currentTimeMillis()
@@ -354,6 +360,9 @@ class ChatRepository(
             val roundMessages = mutableListOf<ChatMessageDto>()
             var toolRounds = 0
             val roundSeq = AtomicInteger(0)
+            // Setup is visible before the first request: callers historically get the
+            // placeholder id right away while streaming continues in the background.
+            ready.complete(assistantId)
             try {
                 while (true) {
                     val useTools = webTools && toolRounds < MAX_TOOL_ROUNDS
@@ -518,17 +527,17 @@ class ChatRepository(
             } finally {
                 onToolActivity(null)
             }
-
-            assistantId
         } catch (error: Exception) {
             try {
                 messages.updateContent(assistantId, "", "error", error.message ?: "Couldn't start reply")
             } finally {
                 releaseStream(conversation.id, stream)
             }
-            throw error
+            if (!ready.isCompleted) ready.completeExceptionally(error)
         }
-    }.await()
+    }
+    return ready.await()
+    }
 
     /** Stop only this chat's stream, preserving its partial response as retryable. */
     fun stopStreaming(conversationId: String) {

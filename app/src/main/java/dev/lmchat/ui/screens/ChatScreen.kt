@@ -890,7 +890,7 @@ private fun InputBar(
         modifier = Modifier
             .fillMaxWidth()
             .imePadding()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -941,7 +941,7 @@ private fun InputBar(
                     MenuItemRow(Icons.Default.Description, "Attach document", onPickDocument)
                 }
             }
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(2.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -981,7 +981,7 @@ private fun InputBar(
                 }
                 contextRing()
             }
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(14.dp))
             if (isStreaming) {
                 Surface(
                     onClick = onStop,

@@ -1258,7 +1258,12 @@ private fun ThinkingBlock(text: String, active: Boolean, expandable: Boolean) {
             }
             if (!expanded) {
                 Spacer(Modifier.height(4.dp))
-                val preview = text.lineSequence().lastOrNull { it.isNotBlank() }?.trim().orEmpty().ifEmpty { text }
+                val latest = text.lineSequence()
+                    .map { it.trim() }
+                    .lastOrNull { it.isNotEmpty() }
+                    .orEmpty()
+                    .ifEmpty { text.trim() }
+                val preview = if (latest.length > 64) "…" + latest.takeLast(64) else latest
                 Text(
                     text = preview,
                     style = MaterialTheme.typography.bodySmall,

@@ -431,7 +431,7 @@ fun ChatScreen(
                             }) else null,
                             onDelete = { deleteTarget = message },
                             toolStatus = if (message.status == "streaming") toolStatus else null,
-                            showThinking = showThinking,
+                            expandThinking = showThinking,
                         )
                     }
                 }
@@ -1066,7 +1066,7 @@ private fun MessageBubble(
     onEdit: (() -> Unit)?,
     onDelete: () -> Unit,
     toolStatus: String? = null,
-    showThinking: Boolean = false,
+    expandThinking: Boolean = false,
 ) {
     val isUser = message.isUser
     val bubbleColor =
@@ -1132,10 +1132,11 @@ private fun MessageBubble(
         }
 
         val reasoning = message.reasoning?.takeIf { it.isNotBlank() }
-        if (message.isAssistant && showThinking && reasoning != null) {
+        if (message.isAssistant && reasoning != null) {
             ThinkingBlock(
                 text = reasoning,
                 active = message.status == "streaming" && message.content.isBlank(),
+                expandable = expandThinking,
             )
             Spacer(Modifier.height(6.dp))
         }
@@ -1210,8 +1211,9 @@ private fun MessageBubble(
 }
 
 @Composable
-private fun ThinkingBlock(text: String, active: Boolean) {
+private fun ThinkingBlock(text: String, active: Boolean, expandable: Boolean) {
     var collapsed by rememberSaveable { mutableStateOf(false) }
+    val expanded = expandable && !collapsed
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
     val maxTextHeight = with(density) {
@@ -1233,12 +1235,12 @@ private fun ThinkingBlock(text: String, active: Boolean) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { collapsed = !collapsed }
+                    .let { if (expandable) it.clickable { collapsed = !collapsed } else it }
                     .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (active && !collapsed) {
+                if (active) {
                     CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
                 }
                 Text(
@@ -1247,14 +1249,26 @@ private fun ThinkingBlock(text: String, active: Boolean) {
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                Icon(
-                    imageVector = if (collapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
-                    contentDescription = if (collapsed) "Expand thinking" else "Collapse thinking",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
+                if (expandable) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "Collapse thinking" else "Expand thinking",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
-            if (!collapsed) {
+            if (!expanded) {
+                Spacer(Modifier.height(4.dp))
+                val preview = text.lineSequence().lastOrNull { it.isNotBlank() }?.trim().orEmpty().ifEmpty { text }
+                Text(
+                    text = preview,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
                 Spacer(Modifier.height(6.dp))
                 Box(Modifier.fillMaxWidth()) {
                     Box(
@@ -1287,8 +1301,8 @@ private fun ThinkingBlock(text: String, active: Boolean) {
                         )
                     }
                 }
-                LaunchedEffect(text, active, collapsed) {
-                    if (active && !collapsed) {
+                LaunchedEffect(text, active, expanded) {
+                    if (active && expanded) {
                         snapshotFlow { scrollState.maxValue }.collect { max ->
                             scrollState.scrollTo(max)
                         }

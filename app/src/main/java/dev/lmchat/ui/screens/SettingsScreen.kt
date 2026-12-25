@@ -229,7 +229,7 @@ fun SettingsScreen(
 
             item {
                 SettingsToggleCard(
-                    label = "Show Thinking",
+                    label = "Expand Thinking",
                     checked = showThinking,
                     onCheckedChange = settings::setShowThinking,
                 )

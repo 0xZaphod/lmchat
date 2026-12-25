@@ -104,6 +104,63 @@ class AssistantMarkdownTest {
         }
     }
 
+    @Test fun scrolledBackMessageRendersMarkdownImmediatelyWithoutRawMarkup() {
+        val markdown = "# Revisit\n\n**cached bold** and `code`\n\n- one\n- two"
+        val cold = "# Cold message\n\n**cold bold**"
+        val visible = mutableStateOf(true)
+        val showCold = mutableStateOf(false)
+        compose.setContent {
+            LMChatTheme {
+                androidx.compose.foundation.layout.Column {
+                    if (visible.value) AssistantMarkdown(markdown, Modifier.fillMaxWidth())
+                    if (showCold.value) AssistantMarkdown(cold, Modifier.fillMaxWidth(), isScrolling = true)
+                }
+            }
+        }
+        fun allTextViews(node: View): List<TextView> {
+            if (node is TextView) return listOf(node)
+            val out = mutableListOf<TextView>()
+            if (node is ViewGroup) for (index in 0 until node.childCount) {
+                out += allTextViews(node.getChildAt(index))
+            }
+            return out
+        }
+        fun views() = allTextViews(compose.activity.findViewById(android.R.id.content))
+        fun Spanned.hasNoRaw() = !toString().contains("**") && !toString().contains("# Cold") && !toString().contains("# Revisit")
+
+        compose.waitUntil(5000) {
+            var ok = false
+            compose.runOnIdle {
+                val tvs = views()
+                ok = tvs.isNotEmpty() && tvs[0].text.toString().contains("cached bold") &&
+                    (tvs[0].text as? Spanned)?.hasSpan("StrongEmphasisSpan") == true
+            }
+            ok
+        }
+        // Dispose like a LazyColumn item leaving composition, then re-enter.
+        compose.runOnIdle { visible.value = false }
+        compose.waitForIdle()
+        compose.runOnIdle { visible.value = true }
+        compose.runOnIdle {
+            val t = views().single().text as Spanned
+            assertTrue("Re-entered message showed raw markdown instead of cached: $t", t.hasSpan("StrongEmphasisSpan") && t.hasNoRaw())
+        }
+
+        // Cold message entering while scrolling must never display raw markup and should format promptly.
+        compose.runOnIdle { showCold.value = true }
+        compose.waitUntil(5000) {
+            var ok = false
+            compose.runOnIdle {
+                val tvs = views()
+                if (tvs.size >= 2) {
+                    for (tv in tvs) assertTrue("Raw markup visible: ${tv.text}", (tv.text as Spanned).hasNoRaw())
+                    ok = (tvs.last().text as Spanned).hasSpan("StrongEmphasisSpan")
+                }
+            }
+            ok
+        }
+    }
+
     @Test fun streamingUpdatesReachSelectableNativeTextInsideAChatList() {
         val text = mutableStateOf("**Hel")
         var view: TextView? = null

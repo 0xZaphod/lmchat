@@ -47,16 +47,37 @@ fun AssistantMarkdown(text: String, modifier: Modifier = Modifier, isScrolling: 
     }
     val latestText by rememberUpdatedState(text)
     val latestIsScrolling by rememberUpdatedState(isScrolling)
-    val rendered by produceState<Spanned>(SpannableString(text), renderer) {
+    val colorsKey = RenderCacheKey(text, contentColor, linkColor, codeColor, outlineColor)
+    val rendered by produceState<Spanned?>(SpannedCache.get(colorsKey), renderer) {
+        var hasShown = value != null
+        var shownSource: String? = if (hasShown) text else null
         snapshotFlow { latestText to latestIsScrolling }.conflate().collect { (source, scrolling) ->
-            // Replacing selectable TextView text reflows the entire response and
-            // disturbs native touch/selection handling. Catch up after the gesture
-            // and fling instead of relaying every token into an active scroll.
-            if (scrolling) return@collect
-            val parsed = withContext(Dispatchers.Default) { renderer.toMarkdown(source) }
-            if (!latestIsScrolling) value = parsed
-            // Conflate rapid tokens without delaying the final update indefinitely.
-            delay(50)
+            val entryKey = RenderCacheKey(source, contentColor, linkColor, codeColor, outlineColor)
+            val cached = SpannedCache.get(entryKey)
+            if (cached != null) {
+                // Never replace text already on screen during an active scroll.
+                if (!scrolling || !hasShown) {
+                    if (source != shownSource) {
+                        value = cached
+                        hasShown = true
+                        shownSource = source
+                    }
+                }
+            } else {
+                // Parse off the main thread even during scroll (pure background work),
+                // so cold messages never sit on raw markup or parse only after flinging.
+                val parsed = withContext(Dispatchers.Default) { renderer.toMarkdown(source) }
+                SpannedCache.put(entryKey, parsed)
+                if (!scrolling || !hasShown) {
+                    if (source != shownSource) {
+                        value = parsed
+                        hasShown = true
+                        shownSource = source
+                    }
+                }
+                // Conflate rapid tokens without delaying the final update indefinitely.
+                delay(50)
+            }
         }
     }
     val typography = MaterialTheme.typography.bodyLarge
@@ -83,12 +104,27 @@ fun AssistantMarkdown(text: String, modifier: Modifier = Modifier, isScrolling: 
             if (view.lineSpacingExtra != spacing || view.lineSpacingMultiplier != 1f) {
                 view.setLineSpacing(spacing, 1f)
             }
-            if (view.tag !== rendered) {
-                renderer.setParsedMarkdown(view, rendered)
-                view.tag = rendered
+            val current = rendered
+            if (current != null && view.tag !== current) {
+                renderer.setParsedMarkdown(view, current)
+                view.tag = current
             }
         },
     )
+}
+
+private data class RenderCacheKey(
+    val source: String,
+    val contentColor: Int,
+    val linkColor: Int,
+    val codeColor: Int,
+    val outlineColor: Int,
+)
+
+/** Bounded cross-composition cache so scrolling back never re-shows raw markdown. */
+private val SpannedCache = object : android.util.LruCache<RenderCacheKey, Spanned>(2_000_000) {
+    override fun sizeOf(key: RenderCacheKey, value: Spanned): Int =
+        (value.length + key.source.length).coerceAtLeast(1)
 }
 
 internal fun createMarkdownRenderer(

@@ -77,6 +77,10 @@ class ChatViewModel(
     val notice: StateFlow<String?> = _notice.asStateFlow()
     private var noticeJob: Job? = null
 
+    /** Current web tool activity ("Searching the web…"), null when idle. */
+    private val _toolStatus = MutableStateFlow<String?>(null)
+    val toolStatus: StateFlow<String?> = _toolStatus.asStateFlow()
+
     fun notice(text: String) {
         noticeJob?.cancel()
         _notice.value = text
@@ -300,6 +304,8 @@ class ChatViewModel(
                     model = model,
                     userText = text,
                     userAttachments = attachments,
+                    webTools = settings.webSearchEnabled,
+                    onToolActivity = { _toolStatus.value = it },
                     onProgress = ::onStreamProgress,
                 )
                 // Wait until the assistant message settles (row either final or
@@ -317,6 +323,7 @@ class ChatViewModel(
             } catch (error: Exception) {
                 notice(error.message?.let { "Couldn't send message: $it" } ?: "Couldn't send message.")
             } finally {
+                _toolStatus.value = null
                 sendInProgress = false
             }
         }
@@ -360,6 +367,8 @@ class ChatViewModel(
                     userText = previousUser.content,
                     userAttachments = previousUser.attachments,
                     persistUserMessage = false,
+                    webTools = settings.webSearchEnabled,
+                    onToolActivity = { _toolStatus.value = it },
                     onProgress = ::onStreamProgress,
                 )
                 repo.observeMessages(conversationId).first { list ->
@@ -373,6 +382,7 @@ class ChatViewModel(
             } catch (error: Exception) {
                 notice(error.message?.let { "Couldn't retry response: $it" } ?: "Couldn't retry response.")
             } finally {
+                _toolStatus.value = null
                 retryingMessageId = null
                 sendInProgress = false
             }
@@ -467,6 +477,8 @@ class ChatViewModel(
                     userText = promptText,
                     userAttachments = userMsg.attachments,
                     persistUserMessage = false,
+                    webTools = settings.webSearchEnabled,
+                    onToolActivity = { _toolStatus.value = it },
                     onProgress = ::onStreamProgress,
                 )
                 repo.observeMessages(conversationId).first { list ->
@@ -480,6 +492,7 @@ class ChatViewModel(
             } catch (error: Exception) {
                 notice(error.message?.let { "Couldn't regenerate: $it" } ?: "Couldn't regenerate.")
             } finally {
+                _toolStatus.value = null
                 sendInProgress = false
             }
         }

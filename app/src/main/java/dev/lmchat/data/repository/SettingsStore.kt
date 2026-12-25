@@ -72,6 +72,11 @@ class SettingsStore(context: Context) {
         get() = prefs.getString(KEY_SYSTEM_PROMPT, "") ?: ""
         set(value) = prefs.edit().putString(KEY_SYSTEM_PROMPT, value).apply()
 
+    /** Off by default: adds tools to requests and lets the model search/read pages. */
+    var webSearchEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WEB_SEARCH, false)
+        set(value) = prefs.edit().putBoolean(KEY_WEB_SEARCH, value).apply()
+
     companion object {
         const val PREFS_NAME = "lmchat_settings"
         const val DEFAULT_PORT = 1234
@@ -80,5 +85,6 @@ class SettingsStore(context: Context) {
         private const val KEY_API_KEY = "api_key"
         private const val KEY_MODEL = "preferred_model"
         private const val KEY_SYSTEM_PROMPT = "system_prompt"
+        private const val KEY_WEB_SEARCH = "web_search_enabled"
     }
 }

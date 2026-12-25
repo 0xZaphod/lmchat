@@ -5,9 +5,13 @@ import dev.lmchat.domain.ServerInfo
 import dev.lmchat.domain.ServerProbeResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -59,7 +63,7 @@ class LmStudioClient(private val client: OkHttpClient) {
                     return@withContext ServerProbeResult(
                         reachable = true,
                         isCompatible = true,
-                        models = models.filter { it.isChatModel }.map { it.id },
+                        models = models.chatModelsFor(server.type).map { it.id },
                     )
                 } catch (e: Exception) {
                     // Port is open and returned 200, but not an OpenAI-compatible model list.
@@ -89,24 +93,37 @@ class LmStudioClient(private val client: OkHttpClient) {
         onError: (Throwable) -> Unit,
         onContextTokens: (Int) -> Unit = {},
         sessionId: String? = null,
+        onToolCalls: (List<ToolCall>) -> Unit = {},
     ): EventSource {
-        val json = request.toJsonString()
-        val okRequest = Request.Builder()
-            .url(server.chatCompletionsUrl())
-            .post(json.toRequestBody("application/json".toMediaType()))
-            .apply {
-                server.apiKey?.takeIf { it.isNotBlank() }?.let { header("Authorization", "Bearer $it") }
-                header("Accept", "text/event-stream")
-                // OpenCode Go routes and caches by a stable per-conversation ID;
-                // other servers ignore the header.
-                sessionId?.takeIf { it.isNotBlank() }?.let { header(SESSION_HEADER, it) }
-            }
-            .build()
+        val okRequest = chatHttpRequest(server, request, sessionId)
 
         val listener = object : okhttp3.sse.EventSourceListener() {
             private val buffer = StringBuilder()
             private var receivedEnd = false
             private var openedStream = false
+            private val toolCalls = sortedMapOf<Int, ToolCallBuilder>()
+
+            private fun recordToolCalls(deltas: List<ToolCallDelta>?) {
+                if (deltas.isNullOrEmpty()) return
+                for (delta in deltas) {
+                    val builder = toolCalls.getOrPut(delta.index) { ToolCallBuilder() }
+                    if (!delta.id.isNullOrBlank()) builder.id = delta.id
+                    delta.function?.name?.takeIf { it.isNotBlank() }?.let { builder.name.append(it) }
+                    delta.function?.arguments?.let { builder.arguments.append(it) }
+                }
+            }
+
+            private fun finishComplete() {
+                val calls = toolCalls.entries.map { (index, builder) ->
+                    ToolCall(
+                        id = builder.id.ifBlank { "call_$index" },
+                        name = builder.name.toString(),
+                        arguments = builder.arguments.toString(),
+                    )
+                }.filter { it.name.isNotBlank() }
+                if (calls.isNotEmpty()) onToolCalls(calls)
+                onComplete(buffer.toString())
+            }
 
             override fun onOpen(eventSource: EventSource, response: Response) {
                 openedStream = true
@@ -126,6 +143,7 @@ class LmStudioClient(private val client: OkHttpClient) {
                         buffer.append(token)
                         onToken(token)
                     }
+                    recordToolCalls(choice?.delta?.tool_calls)
                     // Process text first: usage on the same frame includes it.
                     chunk.usage?.contextTokens?.takeIf { it >= 0 }?.let(onContextTokens)
                 } catch (_: Exception) {
@@ -134,14 +152,14 @@ class LmStudioClient(private val client: OkHttpClient) {
             }
 
             override fun onClosed(eventSource: EventSource) {
-                if (receivedEnd) onComplete(buffer.toString())
+                if (receivedEnd) finishComplete()
                 else onError(IOException("Connection closed before the response finished. Please retry."))
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
                 val full = buffer.toString()
                 if (receivedEnd) {
-                    onComplete(full)
+                    finishComplete()
                     response?.close()
                     return
                 }
@@ -172,11 +190,25 @@ class LmStudioClient(private val client: OkHttpClient) {
                                 JSON.decodeFromJsonElement(Usage.serializer(), usage).contextTokens
                             }
                                 ?.takeIf { it >= 0 }?.let(onContextTokens)
-                            val content = root.jsonObject["choices"]?.jsonArray
+                            val message = root.jsonObject["choices"]?.jsonArray
                                 ?.firstOrNull()?.jsonObject
                                 ?.get("message")?.jsonObject
-                                ?.get("content")?.jsonPrimitive?.content
-                            onComplete(content ?: "")
+                            val calls = (message?.get("tool_calls") as? JsonArray)
+                                ?.mapNotNull { element ->
+                                    runCatching {
+                                        JSON.decodeFromJsonElement(ToolCallDto.serializer(), element)
+                                    }.getOrNull()
+                                }
+                                ?.map { ToolCall(it.id, it.function.name, it.function.arguments) }
+                                .orEmpty()
+                            if (calls.isNotEmpty()) onToolCalls(calls)
+                            val content = (message?.get("content") as? JsonPrimitive)
+                                ?.takeUnless { it is JsonNull }
+                                ?.contentOrNull
+                            val text = content ?: ""
+                            // Feed the repository's buffer/UI just like a streamed token.
+                            if (text.isNotEmpty()) onToken(text)
+                            onComplete(text)
                         } catch (_: Exception) {
                             onError(RuntimeException(t?.message ?: "Unexpected server response"))
                         }
@@ -201,6 +233,18 @@ class LmStudioClient(private val client: OkHttpClient) {
     }
 
     companion object {
+        internal fun chatHttpRequest(server: ServerInfo, request: ChatRequest, sessionId: String?): Request =
+            Request.Builder()
+                .url(server.chatCompletionsUrl())
+                .post(request.toJsonString().toRequestBody("application/json".toMediaType()))
+                .apply {
+                    server.apiKey?.takeIf { it.isNotBlank() }?.let { header("Authorization", "Bearer $it") }
+                    header("Accept", "text/event-stream")
+                    // OpenCode Go requires a stable per-conversation ID for routing and caching.
+                    if (server.type.isOpenCode) sessionId?.takeIf { it.isNotBlank() }?.let { header(SESSION_HEADER, it) }
+                }
+                .build()
+
         const val SESSION_HEADER = "x-opencode-session"
         val USER_AGENT = "LMChat/${BuildConfig.VERSION_NAME}"
 
@@ -218,6 +262,28 @@ class LmStudioClient(private val client: OkHttpClient) {
                 .retryOnConnectionFailure(true)
                 .build()
 
+        /** Short-timeout client for web search/fetch; redirects are followed manually. */
+        fun buildSearchClient(): OkHttpClient =
+            OkHttpClient.Builder()
+                .addInterceptor(userAgent)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .writeTimeout(15, TimeUnit.SECONDS)
+                .callTimeout(25, TimeUnit.SECONDS)
+                // Re-check at connect time so DNS rebinding cannot reach a private address.
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<java.net.InetAddress> {
+                        val addresses = Dns.SYSTEM.lookup(hostname)
+                        if (addresses.isEmpty() || addresses.any { !isPublicAddress(it) }) {
+                            throw java.net.UnknownHostException("Blocked private or local address for $hostname")
+                        }
+                        return addresses
+                    }
+                })
+                .build()
+
         /** Separate client with a short timeout used by the network scanner. */
         fun buildScannerClient(): OkHttpClient =
             OkHttpClient.Builder()
@@ -227,4 +293,10 @@ class LmStudioClient(private val client: OkHttpClient) {
                 .writeTimeout(3, TimeUnit.SECONDS)
                 .build()
     }
+}
+
+private class ToolCallBuilder {
+    var id: String = ""
+    val name = StringBuilder()
+    val arguments = StringBuilder()
 }

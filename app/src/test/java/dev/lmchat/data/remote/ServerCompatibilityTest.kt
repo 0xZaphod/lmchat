@@ -112,27 +112,50 @@ class ServerCompatibilityTest {
         assertNull(MetadataParser.generic(root, "missing"))
     }
 
+    @Test fun openCodeTypesUseTheirFixedAddress() {
+        assertEquals("https://opencode.ai/inference/go/openai",
+            ServerInfo("192.168.1.20", 1234, type = ServerType.OPENCODE_GO).baseUrl)
+        assertEquals("https://opencode.ai/inference/openai",
+            ServerInfo("", 0, type = ServerType.OPENCODE_ZEN).baseUrl)
+        assertEquals("https://opencode.ai/inference/openai",
+            ServerType.OPENCODE_ZEN.hostAfterSwitchFrom(ServerType.OPENCODE_GO, "https://opencode.ai/inference/go/openai"))
+        assertEquals("", ServerType.LM_STUDIO.hostAfterSwitchFrom(ServerType.OPENCODE_GO, "https://opencode.ai/inference/go/openai"))
+        assertEquals("10.0.0.2", ServerType.OLLAMA.hostAfterSwitchFrom(ServerType.LM_STUDIO, "10.0.0.2"))
+    }
+
     @Test fun openCodeMetadataUsesServedLimitAndMimeModalities() {
         val root = json("""{"data":[
             {"id":"vision","type":"chat","modalities":{"input":["text","image/jpeg","image/png"],"output":["text"]},
              "limit":{"context":1000000,"output":384000}},
             {"id":"text","type":"chat","modalities":{"input":["text","video/mp4"]},"limit":{"context":200000}}
         ]}""")
-        assertEquals(true, MetadataParser.generic(root, "vision")!!.supportsImages)
-        assertEquals(1000000, MetadataParser.generic(root, "vision")!!.contextLength)
-        assertEquals(false, MetadataParser.generic(root, "text")!!.supportsImages)
-        assertEquals(200000, MetadataParser.generic(root, "text")!!.contextLength)
+        assertEquals(true, MetadataParser.openCode(root, "vision")!!.supportsImages)
+        assertEquals(1000000, MetadataParser.openCode(root, "vision")!!.contextLength)
+        assertEquals(false, MetadataParser.openCode(root, "text")!!.supportsImages)
+        assertEquals(200000, MetadataParser.openCode(root, "text")!!.contextLength)
+        // The generic parser does not read OpenCode-only fields.
+        assertNull(MetadataParser.generic(root, "vision")!!.contextLength)
     }
 
-    @Test fun probeListsOnlyChatModels() = runBlocking {
+    @Test fun openCodeListsOnlyChatModelsItCanServe() {
+        val models = JSON.decodeFromString(ModelList.serializer(), """{"data":[
+            {"id":"kimi","type":"chat","api":{"chat-completions":{}}},
+            {"id":"claude","type":"chat","api":{"messages":{}}},
+            {"id":"embed","type":"embedding","api":{"embeddings":{}}},
+            {"id":"router","type":"decision"},
+            {"id":"plain"},
+            {"id":"odd","type":{"kind":"llm"},"api":"v1"}
+        ]}""").data
+        assertEquals(listOf("kimi"), models.chatModelsFor(ServerType.OPENCODE_GO).map { it.id })
+        assertEquals(listOf("kimi", "claude"), models.chatModelsFor(ServerType.OPENCODE_ZEN).map { it.id })
+        assertEquals(6, models.chatModelsFor(ServerType.OPENAI_COMPATIBLE).size)
+    }
+
+    @Test fun requestsIdentifyTheApp() = runBlocking {
         MockWebServer().use { mock ->
-            mock.enqueue(MockResponse().setBody("""{"data":[
-                {"id":"kimi","type":"chat"},{"id":"embed","type":"embedding"},
-                {"id":"router","type":"decision"},{"id":"plain"}
-            ]}"""))
+            mock.enqueue(MockResponse().setBody("""{"data":[]}"""))
             mock.start()
-            val result = LmStudioClient(LmStudioClient.buildClient()).probe(ServerInfo(mock.hostName, mock.port))
-            assertEquals(listOf("kimi", "plain"), result.models)
+            LmStudioClient(LmStudioClient.buildClient()).probe(ServerInfo(mock.hostName, mock.port))
             assertEquals(LmStudioClient.USER_AGENT, mock.takeRequest().getHeader("User-Agent"))
         }
     }
@@ -215,8 +238,17 @@ class ServerCompatibilityTest {
         }
     }
 
+    @Test fun openCodeChatSendsTheConversationSession() {
+        val request = LmStudioClient.chatHttpRequest(
+            ServerInfo("", 0, "oc_sk_test", ServerType.OPENCODE_GO), ChatRequest("kimi-k3", emptyList()), "conversation-1")
+        assertEquals("https://opencode.ai/inference/go/openai/v1/chat/completions", request.url.toString())
+        assertEquals("conversation-1", request.header(LmStudioClient.SESSION_HEADER))
+        assertEquals("Bearer oc_sk_test", request.header("Authorization"))
+    }
+
     @Test fun allProvidersShareStreamingChatWithImagePartsAndUsage() {
-        ServerType.entries.forEach { type ->
+        // Hosted types have a fixed address; their request shape is covered separately.
+        ServerType.entries.filter { it.fixedUrl == null }.forEach { type ->
             MockWebServer().use { mock ->
                 mock.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
                     "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n" +
@@ -244,7 +276,8 @@ class ServerCompatibilityTest {
                 val request = mock.takeRequest()
                 assertEquals("/v1/chat/completions", request.path)
                 assertEquals("Bearer test-key", request.getHeader("Authorization"))
-                assertEquals("conversation-1", request.getHeader(LmStudioClient.SESSION_HEADER))
+                // Only OpenCode receives its session header.
+                assertNull(request.getHeader(LmStudioClient.SESSION_HEADER))
                 assertTrue(request.getHeader("User-Agent")!!.startsWith("LMChat/"))
                 val body = request.body.readUtf8()
                 assertTrue(body.contains("\"stream\":true"))

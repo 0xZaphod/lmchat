@@ -3,12 +3,27 @@ package dev.lmchat.domain
 import java.util.UUID
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-enum class ServerType(val label: String, val defaultPort: Int) {
+/**
+ * @param fixedUrl hosted providers have one OpenAI-compatible address; the user
+ * supplies only an API key.
+ */
+enum class ServerType(val label: String, val defaultPort: Int, val fixedUrl: String? = null) {
     AUTO("Auto-detect", 1234),
     LM_STUDIO("LM Studio", 1234),
     OLLAMA("Ollama", 11434),
     LLAMA_CPP("llama.cpp", 8080),
-    OPENAI_COMPATIBLE("OpenAI-compatible (vLLM, LocalAI, others)", 8000);
+    OPENAI_COMPATIBLE("OpenAI-compatible (vLLM, LocalAI, others)", 8000),
+    OPENCODE_GO("OpenCode Go (subscription)", 443, "https://opencode.ai/inference/go/openai"),
+    OPENCODE_ZEN("OpenCode Zen (pay as you go)", 443, "https://opencode.ai/inference/openai");
+
+    val isOpenCode: Boolean get() = this == OPENCODE_GO || this == OPENCODE_ZEN
+
+    /** Host to show after switching from [previous] to this type in a server form. */
+    fun hostAfterSwitchFrom(previous: ServerType, host: String): String = when {
+        fixedUrl != null -> fixedUrl
+        previous.fixedUrl != null && host.trim() == previous.fixedUrl -> ""
+        else -> host
+    }
 
     companion object {
         fun fromStorage(value: String?): ServerType = entries.firstOrNull { it.name == value } ?: AUTO
@@ -49,6 +64,7 @@ data class ServerInfo(
 ) {
     // A full URL owns its scheme and port; the separate port is for bare hosts.
     val baseUrl: String get() {
+        type.fixedUrl?.let { return it }
         val address = host.trim().trimEnd('/')
         return if (address.startsWith("https://", ignoreCase = true) ||
             address.startsWith("http://", ignoreCase = true)) address

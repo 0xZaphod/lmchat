@@ -3,6 +3,9 @@ package dev.lmchat.data.remote
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /* ---------- OpenAI-compatible DTOs for the LM Studio server ---------- */
 
@@ -17,16 +20,25 @@ data class ModelDto(
     @SerialName("object") val modelObject: String? = null,
     val owned_by: String? = null,
     val display_name: String? = null,
-    val type: String? = null,
+    // OpenCode: "chat", "embedding" or "decision", and the request formats it accepts.
+    // Kept loose so another server's differently shaped fields cannot break the list.
+    val type: JsonElement? = null,
+    val api: JsonElement? = null,
 ) {
-    /** Embedding and decision models are listed by some gateways (OpenCode) but cannot chat. */
-    val isChatModel: Boolean get() = type?.lowercase() !in NON_CHAT_TYPES
+    internal val isOpenCodeChat: Boolean get() = (type as? JsonPrimitive)?.contentOrNull == "chat"
+    internal val acceptsChatCompletions: Boolean get() = (api as? JsonObject)?.containsKey("chat-completions") == true
 
     val displayId: String get() = display_name ?: id
+}
 
-    private companion object {
-        val NON_CHAT_TYPES = setOf("embedding", "embeddings", "decision")
-    }
+/**
+ * OpenCode lists embedding and decision models too. Go serves each chat model only
+ * in the formats it lists; Zen translates between formats, so any chat model works.
+ */
+internal fun List<ModelDto>.chatModelsFor(type: dev.lmchat.domain.ServerType): List<ModelDto> = when (type) {
+    dev.lmchat.domain.ServerType.OPENCODE_GO -> filter { it.isOpenCodeChat && it.acceptsChatCompletions }
+    dev.lmchat.domain.ServerType.OPENCODE_ZEN -> filter { it.isOpenCodeChat }
+    else -> this
 }
 
 @Serializable
@@ -53,6 +65,54 @@ data class ChunkChoice(
 data class ChunkDelta(
     val role: String? = null,
     val content: String? = null,
+    val tool_calls: List<ToolCallDelta>? = null,
+)
+
+@Serializable
+data class ToolCallDelta(
+    val index: Int = 0,
+    val id: String? = null,
+    val type: String? = null,
+    val function: FunctionCallDelta? = null,
+)
+
+@Serializable
+data class FunctionCallDelta(
+    val name: String? = null,
+    val arguments: String? = null,
+)
+
+@Serializable
+data class FunctionCallDto(
+    val name: String,
+    val arguments: String,
+)
+
+@Serializable
+data class ToolCallDto(
+    val id: String,
+    val type: String = "function",
+    val function: FunctionCallDto,
+)
+
+/** A fully assembled streaming tool call. */
+data class ToolCall(
+    val id: String,
+    val name: String,
+    val arguments: String,
+)
+
+@Serializable
+data class ToolDefinition(
+    val type: String = "function",
+    val function: FunctionDefinition,
+)
+
+@Serializable
+data class FunctionDefinition(
+    val name: String,
+    val description: String,
+    val parameters: JsonObject,
 )
 
 @Serializable
@@ -76,10 +136,15 @@ data class ChatRequest(
     val top_p: Double? = null,
     val max_tokens: Int? = null,
     val stream_options: StreamOptions? = null,
+    val tools: List<ToolDefinition>? = null,
+    val tool_choice: String? = null,
 )
 
 @Serializable
 data class ChatMessageDto(
     val role: String,
     val content: JsonElement,
+    val tool_calls: List<ToolCallDto>? = null,
+    val tool_call_id: String? = null,
+    val name: String? = null,
 )

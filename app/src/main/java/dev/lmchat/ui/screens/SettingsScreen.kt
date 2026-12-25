@@ -1,5 +1,6 @@
 package dev.lmchat.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -31,6 +32,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -73,6 +76,7 @@ fun SettingsScreen(
     var editingServer by remember { mutableStateOf<ServerEntity?>(null) }
     var addingServer by remember { mutableStateOf(false) }
     var selectedDefault by remember { mutableStateOf(settings.host to settings.port) }
+    var webSearch by remember { mutableStateOf(settings.webSearchEnabled) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -203,6 +207,40 @@ fun SettingsScreen(
 
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
+                    val setWebSearch: (Boolean) -> Unit = {
+                        webSearch = it
+                        settings.webSearchEnabled = it
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { setWebSearch(!webSearch) }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            "Enable Web Access",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Switch(
+                            checked = webSearch,
+                            onCheckedChange = setWebSearch,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                uncheckedThumbColor = MaterialTheme.colorScheme.outline,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -325,7 +363,8 @@ private fun EditServerDialog(
         contextLimitText.isBlank() -> null
         else -> contextLimitText.toIntOrNull()?.takeIf { it > 0 }
     }
-    val canSave = host.isNotBlank() && port != null && (contextLimitText.isBlank() || contextLimit != null)
+    val canSave = host.isNotBlank() && port != null && (contextLimitText.isBlank() || contextLimit != null) &&
+        (!type.isOpenCode || apiKey.isNotBlank())
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -333,16 +372,25 @@ private fun EditServerDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
-                ServerTypePicker(type) { type = it }
-                OutlinedTextField(host, { host = it }, label = { Text("Host or full URL") }, supportingText = { Text("Full HTTP(S) URLs override the Port field.") }, singleLine = true)
-                OutlinedTextField(
-                    if (isFullUrl(host)) port?.toString().orEmpty() else portText,
-                    { portText = it.filter(Char::isDigit) }, label = { Text("Port") }, singleLine = true,
-                    enabled = !isFullUrl(host),
-                    supportingText = if (isFullUrl(host)) {{ Text("Set by the URL") }} else null,
-                    keyboardOptions = KeyboardOptions.Default.copy(keyboardType = KeyboardType.Number),
-                )
-                OutlinedTextField(apiKey, { apiKey = it }, label = { Text("API key (optional)") }, singleLine = true)
+                ServerTypePicker(type) { selected ->
+                    host = selected.hostAfterSwitchFrom(type, host)
+                    // A key belongs to one provider; never carry it to or from a hosted one.
+                    if (selected != type && (selected.fixedUrl != null || type.fixedUrl != null)) apiKey = ""
+                    type = selected
+                }
+                if (type.fixedUrl == null) {
+                    OutlinedTextField(host, { host = it }, label = { Text("Host or full URL") }, supportingText = { Text("Full HTTP(S) URLs override the Port field.") }, singleLine = true)
+                    OutlinedTextField(
+                        if (isFullUrl(host)) port?.toString().orEmpty() else portText,
+                        { portText = it.filter(Char::isDigit) }, label = { Text("Port") }, singleLine = true,
+                        enabled = !isFullUrl(host),
+                        supportingText = if (isFullUrl(host)) {{ Text("Set by the URL") }} else null,
+                        keyboardOptions = KeyboardOptions.Default.copy(keyboardType = KeyboardType.Number),
+                    )
+                }
+                OutlinedTextField(apiKey, { apiKey = it }, singleLine = true,
+                    label = { Text(if (type.isOpenCode) "OpenCode API key" else "API key (optional)") },
+                    supportingText = if (type == ServerType.OPENCODE_GO) {{ Text("Go is meant for coding agents; OpenCode monitors its traffic.") }} else null)
                 OutlinedTextField(
                     contextLimitText, { contextLimitText = it.filter(Char::isDigit) },
                     label = { Text("Context limit override") }, singleLine = true,
@@ -368,7 +416,7 @@ private fun EditServerDialog(
                             apiKey = null, createdAt = System.currentTimeMillis(),
                         )).copy(
                             id = "srv_${host.trim()}_${port}",
-                            name = name.trim().ifBlank { "${host.trim()}:$port" },
+                            name = name.trim().ifBlank { if (type.fixedUrl != null) type.label else serverAddress(host, port!!) },
                             host = host.trim(),
                             port = port!!,
                             apiKey = apiKey.trim().ifBlank { null },

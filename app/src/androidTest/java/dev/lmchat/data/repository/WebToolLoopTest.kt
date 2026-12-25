@@ -1,0 +1,152 @@
+package dev.lmchat.data.repository
+
+import androidx.room.Room
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import dev.lmchat.data.local.AppDatabase
+import dev.lmchat.data.remote.LmStudioClient
+import dev.lmchat.data.remote.SearchClient
+import dev.lmchat.domain.ServerInfo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class WebToolLoopTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    private val ddgHtml = """
+        <html><body><div class="result results_links">
+        <a class="result__a" href="https://example.com/result">Example Result</a>
+        <a class="result__snippet">Snippet about the example.</a>
+        </div></body></html>
+    """.trimIndent()
+
+    private fun sse(body: String) = MockResponse()
+        .setHeader("Content-Type", "text/event-stream")
+        .setBody(body)
+
+    private fun toolCallStream() = sse(
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\"," +
+            "\"type\":\"function\",\"function\":{\"name\":\"web_search\",\"arguments\":\"{\\\"query\\\":\\\"test\\\"}\"}}]}," +
+            "\"finish_reason\":null}]}\n\n" +
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+            "data: [DONE]\n\n",
+    )
+
+    @Test fun searchResultIsFedBackAndFinalAnswerIsTheOnlyAssistantRow() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val llm = MockWebServer()
+        val searchServer = MockWebServer()
+        llm.start()
+        searchServer.start()
+        try {
+            llm.enqueue(toolCallStream())
+            llm.enqueue(sse("data: {\"choices\":[{\"delta\":{\"content\":\"Final answer with [link](https://example.com/result).\"}}]}\n\n" +
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+                "data: [DONE]\n\n"))
+            searchServer.enqueue(MockResponse().setBody(ddgHtml))
+
+            val repo = ChatRepository(
+                db = db,
+                client = LmStudioClient(LmStudioClient.buildClient()),
+                scope = scope,
+                searchClient = SearchClient(
+                    okhttp3.OkHttpClient.Builder().followRedirects(false).build(),
+                    ddgHtmlUrl = searchServer.url("/html").toString(),
+                ),
+            )
+            val info = ServerInfo("127.0.0.1", llm.port)
+            val chat = repo.createConversation(info, "model", null)
+            val activities = mutableListOf<String?>()
+            val assistantId = repo.sendChat(
+                conversation = chat,
+                server = info,
+                model = "model",
+                userText = "What is the latest?",
+                userAttachments = emptyList(),
+                webTools = true,
+                onToolActivity = { activities += it },
+                onProgress = { _, _ -> },
+            )
+            val messages = withTimeout(10_000) {
+                repo.observeMessages(chat.id).first { rows ->
+                    rows.any { it.id == assistantId && it.status != "streaming" }
+                }
+            }
+            assertEquals(2, messages.size)
+            val assistant = messages.first { it.id == assistantId }
+            assertEquals("done", assistant.status)
+            assertTrue(assistant.content.startsWith("Final answer"))
+            assertTrue(activities.any { it == "Searching the web…" })
+            assertEquals(1, searchServer.requestCount)
+
+            val firstRequest = llm.takeRequest().body.readUtf8()
+            assertTrue(firstRequest.contains("\"tools\""))
+            assertTrue(firstRequest.contains("web_search"))
+            val second = llm.takeRequest().body.readUtf8()
+            val secondJson = dev.lmchat.data.remote.JSON.parseToJsonElement(second).jsonObject
+            val sent = secondJson["messages"]!!.jsonArray.map { it.jsonObject }
+            val toolMessage = sent.last()
+            assertEquals("tool", toolMessage["role"]!!.jsonPrimitive.content)
+            assertEquals("call_1", toolMessage["tool_call_id"]!!.jsonPrimitive.content)
+            assertTrue(toolMessage["content"]!!.jsonPrimitive.content.contains("Example Result"))
+            val assistantCall = sent[sent.size - 2]
+            assertEquals("assistant", assistantCall["role"]!!.jsonPrimitive.content)
+            assertEquals(1, assistantCall["tool_calls"]!!.jsonArray.size)
+        } finally {
+            scope.cancel()
+            db.close()
+            llm.shutdown()
+            searchServer.shutdown()
+        }
+    }
+
+    @Test fun disabledWebToolsSendNoToolsField() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val llm = MockWebServer()
+        llm.start()
+        try {
+            llm.enqueue(sse("data: {\"choices\":[{\"delta\":{\"content\":\"Plain reply\"}}]}\n\n" +
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+                "data: [DONE]\n\n"))
+            val repo = ChatRepository(db, LmStudioClient(LmStudioClient.buildClient()), scope)
+            val info = ServerInfo("127.0.0.1", llm.port)
+            val chat = repo.createConversation(info, "model", null)
+            val assistantId = repo.sendChat(
+                conversation = chat,
+                server = info,
+                model = "model",
+                userText = "Hello",
+                userAttachments = emptyList(),
+                onProgress = { _, _ -> },
+            )
+            withTimeout(10_000) {
+                repo.observeMessages(chat.id).first { rows ->
+                    rows.any { it.id == assistantId && it.status != "streaming" }
+                }
+            }
+            val body = llm.takeRequest().body.readUtf8()
+            assertFalse(body.contains("\"tools\""))
+            assertFalse(body.contains("tool_choice"))
+        } finally {
+            scope.cancel()
+            db.close()
+            llm.shutdown()
+        }
+    }
+}

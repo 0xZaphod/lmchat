@@ -9,25 +9,39 @@ import dev.lmchat.data.local.MessageWithAttachments
 import dev.lmchat.data.remote.ChatBodyBuilder
 import dev.lmchat.data.remote.ChatMessageDto
 import dev.lmchat.data.remote.ChatRequest
+import dev.lmchat.data.remote.FunctionCallDto
 import dev.lmchat.data.remote.LmStudioClient
+import dev.lmchat.data.remote.SearchClient
 import dev.lmchat.data.remote.StreamOptions
+import dev.lmchat.data.remote.ToolCall
+import dev.lmchat.data.remote.ToolCallDto
+import dev.lmchat.data.remote.WebTools
 import dev.lmchat.domain.Attachment
 import dev.lmchat.domain.AttachmentKind
 import dev.lmchat.domain.ServerInfo
 import dev.lmchat.domain.ServerProbeResult
 import dev.lmchat.domain.UiMessage
-import kotlinx.coroutines.async
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.sse.EventSource
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Owns all conversation/message persistence and the chat streaming lifecycle.
@@ -45,6 +59,7 @@ class ChatRepository(
     private val scope: CoroutineScope,
     private val onStreamStart: suspend (String) -> Unit = {},
     private val onStreamEnd: suspend (String) -> Unit = {},
+    private val searchClient: SearchClient = SearchClient(LmStudioClient.buildSearchClient()),
 ) {
 
     private val conversations get() = db.conversationDao()
@@ -57,6 +72,7 @@ class ChatRepository(
     private class ActiveStream {
         val stopRequested = AtomicBoolean(false)
         @Volatile var source: EventSource? = null
+        @Volatile var toolJob: Job? = null
     }
 
     private val activeStreams = mutableMapOf<String, ActiveStream>()
@@ -194,6 +210,8 @@ class ChatRepository(
         userText: String,
         userAttachments: List<Attachment>,
         persistUserMessage: Boolean = true,
+        webTools: Boolean = false,
+        onToolActivity: (String?) -> Unit = {},
         onProgress: (assistantId: String, fullText: String) -> Unit,
     ): String = scope.async(Dispatchers.IO) {
         val stream = ActiveStream()
@@ -282,16 +300,7 @@ class ChatRepository(
                 }
             }
 
-            val request = ChatRequest(
-                model = model,
-                messages = requestMessages,
-                stream = true,
-                stream_options = StreamOptions(include_usage = true),
-                temperature = 0.7,
-                top_p = 0.95,
-            )
-
-            // 4. Stream.
+            // 4. Stream, looping through tool calls when web tools are enabled.
             val buffer = StringBuilder()
             var lastFlushAt = 0L
             val finished = AtomicBoolean(false)
@@ -302,7 +311,7 @@ class ChatRepository(
             } else {
                 requestMessages.sumOf(::estimateMessageTokens)
             }
-            val tokenTracker = ContextTokenTracker(initialPromptTokens)
+            var tokenTracker = ContextTokenTracker(initialPromptTokens)
             suspend fun persistContextTokens() {
                 val count = tokenTracker.snapshot()
                 conversations.updateContextTokens(conversation.id, count.tokens, count.estimated)
@@ -341,70 +350,174 @@ class ChatRepository(
                 }
             }
 
-            stream.source = client.streamChat(
-                server = server,
-                request = request,
-                onToken = { token ->
-                    if (finished.get()) return@streamChat
-                    buffer.append(token)
-                    val text = buffer.toString()
-                    tokenTracker.output(text)
-                    onProgress(assistantId, text)
-                    val now = System.currentTimeMillis()
-                    if (now - lastFlushAt >= FLUSH_MS) {
-                        lastFlushAt = now
-                        val toWrite = text
-                        scope.launch {
-                            writeMutex.lock()
-                            try {
-                                if (!finished.get()) {
-                                    db.withTransaction {
-                                        persistContextTokens()
-                                        messages.updateContent(assistantId, toWrite, "streaming", null)
+            // Tool-call chatter lives only in this turn's request list.
+            val roundMessages = mutableListOf<ChatMessageDto>()
+            var toolRounds = 0
+            val roundSeq = AtomicInteger(0)
+            try {
+                while (true) {
+                    val useTools = webTools && toolRounds < MAX_TOOL_ROUNDS
+                    val request = ChatRequest(
+                        model = model,
+                        messages = requestMessages + roundMessages,
+                        stream = true,
+                        stream_options = StreamOptions(include_usage = true),
+                        temperature = 0.7,
+                        top_p = 0.95,
+                        tools = if (useTools) WebTools.definitions() else null,
+                        tool_choice = if (useTools) "auto" else null,
+                    )
+                    val roundDone = CompletableDeferred<List<ToolCall>?>()
+                    val roundToolCalls = AtomicReference<List<ToolCall>>(emptyList())
+                    lastFlushAt = 0L
+
+                    stream.source = client.streamChat(
+                        server = server,
+                        request = request,
+                        onToken = { token ->
+                            if (finished.get()) return@streamChat
+                            buffer.append(token)
+                            val text = buffer.toString()
+                            tokenTracker.output(text)
+                            onProgress(assistantId, text)
+                            val now = System.currentTimeMillis()
+                            if (now - lastFlushAt >= FLUSH_MS) {
+                                lastFlushAt = now
+                                val toWrite = text
+                                val seq = roundSeq.get()
+                                scope.launch {
+                                    writeMutex.lock()
+                                    try {
+                                        if (!finished.get() && roundSeq.get() == seq) {
+                                            db.withTransaction {
+                                                persistContextTokens()
+                                                messages.updateContent(assistantId, toWrite, "streaming", null)
+                                            }
+                                        }
+                                    } catch (_: Exception) {
+                                        // Non-fatal: we flush again and finalize later.
+                                    } finally {
+                                        writeMutex.unlock()
                                     }
                                 }
-                            } catch (_: Exception) {
-                                // Non-fatal: we flush again and finalize later.
-                            } finally {
-                                writeMutex.unlock()
                             }
-                        }
-                    }
-                },
-                onComplete = { _ ->
-                    if (stopRequested.get()) {
-                        finalizeStreaming("error", "Interrupted")
-                    } else if (buffer.isBlank()) {
-                        finalizeStreaming("error", "The server returned an empty response. Please retry.")
-                    } else {
-                        finalizeStreaming("done", null)
-                    }
-                },
-                onError = { e ->
-                    finalizeStreaming(
-                        "error",
-                        if (stopRequested.get()) "Interrupted" else e.message ?: "Request failed",
+                        },
+                        onComplete = { _ ->
+                            if (finished.get()) {
+                                roundDone.complete(null)
+                            } else if (stopRequested.get()) {
+                                finalizeStreaming("error", "Interrupted")
+                                roundDone.complete(null)
+                            } else {
+                                val calls = roundToolCalls.get()
+                                if (calls.isNotEmpty()) {
+                                    roundDone.complete(calls)
+                                } else if (buffer.isBlank()) {
+                                    finalizeStreaming("error", "The server returned an empty response. Please retry.")
+                                    roundDone.complete(null)
+                                } else {
+                                    finalizeStreaming("done", null)
+                                    roundDone.complete(null)
+                                }
+                            }
+                        },
+                        onError = { e ->
+                            finalizeStreaming(
+                                "error",
+                                if (stopRequested.get()) "Interrupted" else e.message ?: "Request failed",
+                            )
+                            roundDone.complete(null)
+                        },
+                        onContextTokens = { tokens ->
+                            tokenTracker.reported(tokens)
+                            // Persist independently of the screen's ViewModel lifetime.
+                            // Read the latest value under the lock so queued writes cannot
+                            // restore an older usage count after a newer one.
+                            scope.launch {
+                                writeMutex.lock()
+                                try {
+                                    if (!finished.get()) {
+                                        persistContextTokens()
+                                    }
+                                } finally {
+                                    writeMutex.unlock()
+                                }
+                            }
+                        },
+                        sessionId = conversation.id,
+                        onToolCalls = { calls -> roundToolCalls.set(calls) },
                     )
-                },
-                onContextTokens = { tokens ->
-                    tokenTracker.reported(tokens)
-                    // Persist independently of the screen's ViewModel lifetime.
-                    // Read the latest value under the lock so queued writes cannot
-                    // restore an older usage count after a newer one.
-                    scope.launch {
-                        writeMutex.lock()
-                        try {
-                            if (!finished.get()) {
+                    if (stopRequested.get()) stream.source?.cancel()
+
+                    val calls = roundDone.await()
+                    if (calls.isNullOrEmpty()) break
+                    if (!useTools) {
+                        // Model asked for tools after the round limit; finish with what it has.
+                        if (buffer.isBlank()) {
+                            finalizeStreaming("error", "The model kept requesting tools without answering. Please retry.")
+                        } else {
+                            finalizeStreaming("done", null)
+                        }
+                        break
+                    }
+                    toolRounds++
+                    // Any interim text belongs to the tool-call round, not the final reply.
+                    roundSeq.incrementAndGet()
+                    buffer.clear()
+                    onProgress(assistantId, "")
+                    writeMutex.withLock {
+                        if (!finished.get()) {
+                            db.withTransaction {
                                 persistContextTokens()
+                                messages.updateContent(assistantId, "", "streaming", null)
                             }
-                        } finally {
-                            writeMutex.unlock()
                         }
                     }
-                },
-                sessionId = conversation.id,
-            )
-            if (stopRequested.get()) stream.source?.cancel()
+                    val messageCountBefore = roundMessages.size
+                    roundMessages += ChatMessageDto(
+                        role = "assistant",
+                        content = JsonNull,
+                        tool_calls = calls.map {
+                            ToolCallDto(id = it.id, function = FunctionCallDto(it.name, it.arguments))
+                        },
+                    )
+                    val toolJob = scope.launch(Dispatchers.IO) {
+                        for (call in calls) {
+                            currentCoroutineContext().ensureActive()
+                            if (stopRequested.get()) throw kotlinx.coroutines.CancellationException("Stopped")
+                            onToolActivity(
+                                if (call.name == WebTools.TOOL_FETCH) "Reading a web page…" else "Searching the web…",
+                            )
+                            val result = WebTools.execute(call, searchClient)
+                            roundMessages += ChatMessageDto(
+                                role = "tool",
+                                content = JsonPrimitive(result),
+                                tool_call_id = call.id,
+                                name = call.name,
+                            )
+                        }
+                    }
+                    stream.toolJob = toolJob
+                    try {
+                        toolJob.join()
+                    } finally {
+                        stream.toolJob = null
+                    }
+                    onToolActivity(null)
+                    if (toolJob.isCancelled || stopRequested.get()) {
+                        finalizeStreaming("error", "Interrupted")
+                        break
+                    }
+                    // Next inference starts from an empty reply buffer; carry the
+                    // prompt size forward for the local estimate until server usage arrives.
+                    val count = tokenTracker.snapshot()
+                    tokenTracker = ContextTokenTracker(
+                        count.tokens + roundMessages.drop(messageCountBefore).sumOf(::estimateMessageTokens),
+                    )
+                }
+            } finally {
+                onToolActivity(null)
+            }
 
             assistantId
         } catch (error: Exception) {
@@ -422,6 +535,7 @@ class ChatRepository(
         val stream = synchronized(activeStreams) { activeStreams[conversationId] } ?: return
         stream.stopRequested.set(true)
         stream.source?.cancel()
+        stream.toolJob?.cancel()
     }
 
     fun stopAllStreams() {
@@ -435,5 +549,6 @@ class ChatRepository(
 
     companion object {
         const val MAX_TITLE_CHARS = 48
+        const val MAX_TOOL_ROUNDS = 4
     }
 }

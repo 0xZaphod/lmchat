@@ -149,6 +149,7 @@ fun ChatScreen(
     val isBusy by viewModel.isBusy.collectAsState()
     val pending by viewModel.pendingAttachments.collectAsState()
     val notice by viewModel.notice.collectAsState()
+    val toolStatus by viewModel.toolStatus.collectAsState()
     val models by viewModel.models.collectAsState()
     val selectedModel by viewModel.selectedModel.collectAsState()
     val supportsImages by viewModel.supportsImages.collectAsState()
@@ -422,6 +423,7 @@ fun ChatScreen(
                                 editText = message.content
                             }) else null,
                             onDelete = { deleteTarget = message },
+                            toolStatus = if (message.status == "streaming") toolStatus else null,
                         )
                     }
                 }
@@ -1054,6 +1056,7 @@ private fun MessageBubble(
     onResend: () -> Unit,
     onEdit: (() -> Unit)?,
     onDelete: () -> Unit,
+    toolStatus: String? = null,
 ) {
     val isUser = message.isUser
     val bubbleColor =
@@ -1119,7 +1122,17 @@ private fun MessageBubble(
         }
 
         if (message.status == "streaming" && message.content.isBlank()) {
-            TypingIndicator()
+            Column(horizontalAlignment = Alignment.Start) {
+                TypingIndicator()
+                if (toolStatus != null) {
+                    Text(
+                        text = toolStatus,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         } else if (message.content.isNotBlank()) {
             Surface(
                 color = bubbleColor,
@@ -1243,35 +1256,41 @@ private fun ServerDialog(
                         if (port.toIntOrNull() == type.defaultPort || port.toIntOrNull() !in 1..65535) {
                             port = selected.defaultPort.toString()
                         }
+                        host = selected.hostAfterSwitchFrom(type, host)
+                        // A key belongs to one provider; never carry it to or from a hosted one.
+                        if (selected != type && (selected.fixedUrl != null || type.fixedUrl != null)) apiKey = ""
                         type = selected
                     }
-                    TextField(
-                        value = host,
-                        onValueChange = { host = it },
-                        label = { Text("Host or full URL") },
-                        supportingText = { Text("Full HTTP(S) URLs override the Port field.") },
-                        placeholder = { Text("e.g. 192.168.1.20") },
-                        singleLine = true,
-                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default.copy(
-                            keyboardType = KeyboardType.Uri,
-                        ),
-                    )
-                    TextField(
-                        value = if (isFullUrl(host)) serverPort(host, port)?.toString().orEmpty() else port,
-                        onValueChange = { port = it.filter(Char::isDigit) },
-                        label = { Text("Port") },
-                        placeholder = { Text("1234") },
-                        enabled = !isFullUrl(host),
-                        supportingText = if (isFullUrl(host)) {{ Text("Set by the URL") }} else null,
-                        singleLine = true,
-                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default.copy(
-                            keyboardType = KeyboardType.Number,
-                        ),
-                    )
+                    if (type.fixedUrl == null) {
+                        TextField(
+                            value = host,
+                            onValueChange = { host = it },
+                            label = { Text("Host or full URL") },
+                            supportingText = { Text("Full HTTP(S) URLs override the Port field.") },
+                            placeholder = { Text("e.g. 192.168.1.20") },
+                            singleLine = true,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default.copy(
+                                keyboardType = KeyboardType.Uri,
+                            ),
+                        )
+                        TextField(
+                            value = if (isFullUrl(host)) serverPort(host, port)?.toString().orEmpty() else port,
+                            onValueChange = { port = it.filter(Char::isDigit) },
+                            label = { Text("Port") },
+                            placeholder = { Text("1234") },
+                            enabled = !isFullUrl(host),
+                            supportingText = if (isFullUrl(host)) {{ Text("Set by the URL") }} else null,
+                            singleLine = true,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default.copy(
+                                keyboardType = KeyboardType.Number,
+                            ),
+                        )
+                    }
                     TextField(
                         value = apiKey,
                         onValueChange = { apiKey = it },
-                        label = { Text("API key (optional)") },
+                        label = { Text(if (type.isOpenCode) "OpenCode API key" else "API key (optional)") },
+                        supportingText = if (type == ServerType.OPENCODE_GO) {{ Text("Go is meant for coding agents; OpenCode monitors its traffic.") }} else null,
                         singleLine = true,
                     )
                 } else if (savedServers.isEmpty()) {
@@ -1318,7 +1337,8 @@ private fun ServerDialog(
         },
         confirmButton = {
             if (showManualForm) {
-                TextButton(enabled = host.isNotBlank() && serverPort(host, port) != null, onClick = {
+                TextButton(enabled = host.isNotBlank() && serverPort(host, port) != null &&
+                    (!type.isOpenCode || apiKey.isNotBlank()), onClick = {
                     val portValue = serverPort(host, port) ?: 0
                     if (host.isNotBlank() && portValue in 1..65535) {
                         onConnect(ServerInfo(host.trim(), portValue, apiKey, type,

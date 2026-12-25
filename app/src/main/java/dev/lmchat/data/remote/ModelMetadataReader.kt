@@ -52,17 +52,19 @@ class ModelMetadataReader(client: OkHttpClient) {
         }
         fun llamaCpp() = request("/props", queryModel = true)?.let(MetadataParser::llamaCpp)
         fun generic() = request("/v1/models")?.let { MetadataParser.generic(it, model) }
+        fun openCode() = request("/v1/models")?.let { MetadataParser.openCode(it, model) }
 
         val result = when (server.type) {
             ServerType.LM_STUDIO -> lmStudio()
             ServerType.OLLAMA -> ollama()
             ServerType.LLAMA_CPP -> llamaCpp()
             ServerType.OPENAI_COMPATIBLE -> generic()
+            ServerType.OPENCODE_GO, ServerType.OPENCODE_ZEN -> openCode()
             ServerType.AUTO -> lmStudio() ?: ollama() ?: llamaCpp() ?: generic()
         } ?: ModelMetadata()
         // Older Strata servers expose vision only through health, before the
         // llama.cpp-compatible discovery endpoints were added.
-        val images = if (result.supportsImages == null) {
+        val images = if (result.supportsImages == null && !server.type.isOpenCode) {
             request("/health")?.let { MetadataParser.strataHealth(it, model) }?.supportsImages
         } else result.supportsImages
         result.copy(supportsImages = images,
@@ -134,18 +136,22 @@ internal object MetadataParser {
 
     fun generic(root: JsonObject, modelId: String): ModelMetadata? {
         val model = root.objects("data").firstOrNull { it.string("id") == modelId } ?: return null
-        val modalities = model.obj("architecture")?.strings("input_modalities")
-            ?: model.strings("input_modalities")
-            // OpenCode (models.dev format) lists MIME types such as "image/png".
-            ?: model.obj("modalities")?.strings("input")
+        val modalities = model.obj("architecture")?.strings("input_modalities") ?: model.strings("input_modalities")
         return ModelMetadata(
             supportsImages = model.obj("capabilities")?.boolean("vision")
-                ?: modalities?.any { it == "image" || it.startsWith("image/") },
-            // vLLM reports the serving limit in max_model_len; OpenCode reports the
-            // limit it serves in limit.context. Do not use max_context_length or
-            // n_ctx_train: those may describe training, not server settings.
-            contextLength = model.positiveInt("max_model_len")
-                ?: model.obj("limit")?.positiveInt("context"),
+                ?: modalities?.contains("image"),
+            // vLLM reports the serving limit here. Do not use max_context_length
+            // or n_ctx_train: those may describe training, not server settings.
+            contextLength = model.positiveInt("max_model_len"),
+        )
+    }
+
+    /** OpenCode lists input MIME types ("image/png") and the context limit it serves. */
+    fun openCode(root: JsonObject, modelId: String): ModelMetadata? {
+        val model = root.objects("data").firstOrNull { it.string("id") == modelId } ?: return null
+        return ModelMetadata(
+            supportsImages = model.obj("modalities")?.strings("input")?.any { it.startsWith("image/") },
+            contextLength = model.obj("limit")?.positiveInt("context"),
         )
     }
 }

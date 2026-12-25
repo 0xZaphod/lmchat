@@ -94,6 +94,7 @@ val REQUEST_JSON: kotlinx.serialization.json.Json =
         ignoreUnknownKeys = true
         isLenient = true
         encodeDefaults = true
+        explicitNulls = false
     }
 
 /** Build the base URL + chat completions endpoint for a server. */

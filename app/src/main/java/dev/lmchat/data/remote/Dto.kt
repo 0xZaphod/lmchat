@@ -35,11 +35,8 @@ data class ModelDto(
  * OpenCode lists embedding and decision models too. Go serves each chat model only
  * in the formats it lists; Zen translates between formats, so any chat model works.
  */
-internal fun List<ModelDto>.chatModelsFor(type: dev.lmchat.domain.ServerType): List<ModelDto> = when (type) {
-    dev.lmchat.domain.ServerType.OPENCODE_GO -> filter { it.isOpenCodeChat && it.acceptsChatCompletions }
-    dev.lmchat.domain.ServerType.OPENCODE_ZEN -> filter { it.isOpenCodeChat }
-    else -> this
-}
+internal fun List<ModelDto>.chatModelsFor(type: dev.lmchat.domain.ServerType): List<ModelDto> =
+    if (type.isOpenCode) filter { it.isOpenCodeChat } else this
 
 @Serializable
 data class ChatCompletionChunk(

@@ -2,6 +2,7 @@ package dev.lmchat.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,10 +21,13 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,14 +54,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.lmchat.LMChatApplication
 import dev.lmchat.data.local.ServerEntity
 import dev.lmchat.data.repository.SettingsStore
+import dev.lmchat.domain.ServerInfo
 import dev.lmchat.domain.isFullUrl
 import dev.lmchat.domain.serverAddress
 import dev.lmchat.domain.serverPort
 import dev.lmchat.domain.ServerType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -287,6 +297,7 @@ fun SettingsScreen(
         EditServerDialog(
             server = server,
             settings = settings,
+            loadModels = container.client::probeModels,
             onDismiss = { editingServer = null },
             onSave = { updated, preferredModel, systemPrompt ->
                 scope.launch {
@@ -309,6 +320,7 @@ fun SettingsScreen(
         EditServerDialog(
             server = null,
             settings = settings,
+            loadModels = container.client::probeModels,
             onDismiss = { addingServer = false },
             onSave = { added, preferredModel, systemPrompt ->
                 scope.launch {
@@ -330,6 +342,7 @@ fun SettingsScreen(
 private fun EditServerDialog(
     server: ServerEntity?,
     settings: SettingsStore,
+    loadModels: suspend (ServerInfo) -> List<String>,
     onDismiss: () -> Unit,
     onSave: (ServerEntity, String, String) -> Unit,
 ) {
@@ -344,6 +357,9 @@ private fun EditServerDialog(
     var contextLimitText by remember(key) { mutableStateOf(server?.contextLimitOverride?.toString().orEmpty()) }
     var preferredModel by remember(key) { mutableStateOf(if (server == null) "" else settings.preferredModel) }
     var systemPrompt by remember(key) { mutableStateOf(settings.systemPrompt) }
+    var availableModels by remember(key) { mutableStateOf<List<String>>(emptyList()) }
+    var modelsLoading by remember(key) { mutableStateOf(false) }
+    var modelsExpanded by remember(key) { mutableStateOf(false) }
     val port = serverPort(host, portText)
     val contextLimit = when {
         contextLimitText.isBlank() -> null
@@ -351,6 +367,29 @@ private fun EditServerDialog(
     }
     val canSave = host.isNotBlank() && port != null && (contextLimitText.isBlank() || contextLimit != null) &&
         (!type.isOpenCode || apiKey.isNotBlank())
+
+    LaunchedEffect(host, portText, apiKey, type) {
+        val candidateHost = host.trim()
+        val candidatePort = serverPort(host, portText)
+        if (candidateHost.isBlank() || candidatePort == null || candidatePort !in 1..65535 ||
+            (type.isOpenCode && apiKey.isBlank())
+        ) {
+            availableModels = emptyList()
+            modelsLoading = false
+            return@LaunchedEffect
+        }
+        delay(400)
+        modelsLoading = true
+        val info = ServerInfo(candidateHost, candidatePort, apiKey.trim().ifBlank { null }, type)
+        availableModels = try {
+            loadModels(info)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+        modelsLoading = false
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -382,10 +421,39 @@ private fun EditServerDialog(
                     label = { Text("Context limit override") }, singleLine = true,
                     keyboardOptions = KeyboardOptions.Default.copy(keyboardType = KeyboardType.Number),
                 )
-                OutlinedTextField(
-                    preferredModel, { preferredModel = it }, label = { Text("Preferred model (optional)") }, singleLine = true,
-                    placeholder = { Text("Auto-picks the first model") },
-                )
+                Box {
+                    OutlinedTextField(
+                        preferredModel, { preferredModel = it }, label = { Text("Preferred model (optional)") }, singleLine = true,
+                        placeholder = { Text("Auto-picks the first model") },
+                        supportingText = when {
+                            modelsLoading -> {{ Text("Loading models…") }}
+                            availableModels.isNotEmpty() -> {{ Text("${availableModels.size} models available") }}
+                            else -> null
+                        },
+                        trailingIcon = if (availableModels.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { modelsExpanded = true }) {
+                                    Icon(Icons.Default.ArrowDropDown, contentDescription = "Show available models")
+                                }
+                            }
+                        } else null,
+                    )
+                    DropdownMenu(
+                        expanded = modelsExpanded && availableModels.isNotEmpty(),
+                        onDismissRequest = { modelsExpanded = false },
+                        modifier = Modifier.heightIn(max = 280.dp),
+                    ) {
+                        availableModels.forEach { model ->
+                            DropdownMenuItem(
+                                text = { Text(model, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                onClick = {
+                                    preferredModel = model
+                                    modelsExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     systemPrompt, { systemPrompt = it }, label = { Text("System prompt") },
                     placeholder = { Text("Optional instructions sent with every chat") }, minLines = 3, maxLines = 5,

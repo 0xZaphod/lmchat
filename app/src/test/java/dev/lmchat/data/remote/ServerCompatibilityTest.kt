@@ -146,7 +146,9 @@ class ServerCompatibilityTest {
             {"id":"plain"},
             {"id":"odd","type":{"kind":"llm"},"api":"v1"}
         ]}""").data
-        assertEquals(listOf("kimi"), models.chatModelsFor(ServerType.OPENCODE_GO).map { it.id })
+        // Go and Zen translate all chat models across APIs; only embeddings,
+        // decision, image, audio, etc. must stay hidden.
+        assertEquals(listOf("kimi", "claude"), models.chatModelsFor(ServerType.OPENCODE_GO).map { it.id })
         assertEquals(listOf("kimi", "claude"), models.chatModelsFor(ServerType.OPENCODE_ZEN).map { it.id })
         assertEquals(6, models.chatModelsFor(ServerType.OPENAI_COMPATIBLE).size)
     }

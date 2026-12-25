@@ -38,6 +38,18 @@ class LmStudioClient(private val client: OkHttpClient) {
     suspend fun modelMetadata(server: ServerInfo, modelId: String) = metadataReader.read(server, modelId)
 
     /**
+     * Fetch only a chat model list with short timeouts, for the server form's
+     * preferred-model picker.
+     */
+    suspend fun probeModels(server: ServerInfo): List<String> {
+        val quick = client.newBuilder()
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .build()
+        return LmStudioClient(quick).probe(server).models
+    }
+
+    /**
      * Probe a server for a valid OpenAI-compatible model list.
      */
     suspend fun probe(server: ServerInfo): ServerProbeResult = withContext(Dispatchers.IO) {

@@ -129,6 +129,7 @@ class ChatRepository(
 
     suspend fun deleteConversationIfEmpty(id: String): Boolean = db.withTransaction {
         if (messages.countByConversation(id) != 0) return@withTransaction false
+        if (conversations.getById(id) == null) return@withTransaction false
         conversations.delete(id)
         true
     }

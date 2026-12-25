@@ -211,6 +211,41 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { scannerExpanded = !scannerExpanded }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Find server on local network", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Scan for local LLM servers over Wi-Fi",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Icon(
+                                    if (scannerExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (scannerExpanded) {
+                                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                                Box(Modifier.padding(16.dp)) {
+                                    ScannerSection(
+                                        onServerSaved = ::selectDefaultIfNeeded,
+                                        showHeader = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -235,43 +270,6 @@ fun SettingsScreen(
                                 checked = showThinking,
                                 onCheckedChange = settings::setShowThinking,
                             )
-                        }
-                    }
-                }
-            }
-
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { scannerExpanded = !scannerExpanded }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Find server on local network", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    "Scan for local LLM servers over Wi-Fi",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Icon(
-                                if (scannerExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (scannerExpanded) {
-                            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                            Box(Modifier.padding(16.dp)) {
-                                ScannerSection(
-                                    onServerSaved = ::selectDefaultIfNeeded,
-                                    showHeader = false,
-                                )
-                            }
                         }
                     }
                 }

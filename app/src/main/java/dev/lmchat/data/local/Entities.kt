@@ -43,6 +43,7 @@ data class MessageEntity(
     val status: String = "done",
     val error: String? = null,
     val model: String? = null,
+    val reasoning: String? = null,
 )
 
 @Entity(

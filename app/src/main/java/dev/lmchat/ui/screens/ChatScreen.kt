@@ -150,6 +150,7 @@ fun ChatScreen(
     val pending by viewModel.pendingAttachments.collectAsState()
     val notice by viewModel.notice.collectAsState()
     val toolStatus by viewModel.toolStatus.collectAsState()
+    val showThinking by container.settings.showThinking.collectAsState()
     val models by viewModel.models.collectAsState()
     val selectedModel by viewModel.selectedModel.collectAsState()
     val supportsImages by viewModel.supportsImages.collectAsState()
@@ -424,6 +425,7 @@ fun ChatScreen(
                             }) else null,
                             onDelete = { deleteTarget = message },
                             toolStatus = if (message.status == "streaming") toolStatus else null,
+                            showThinking = showThinking,
                         )
                     }
                 }
@@ -1057,6 +1059,7 @@ private fun MessageBubble(
     onEdit: (() -> Unit)?,
     onDelete: () -> Unit,
     toolStatus: String? = null,
+    showThinking: Boolean = false,
 ) {
     val isUser = message.isUser
     val bubbleColor =
@@ -1119,6 +1122,15 @@ private fun MessageBubble(
                     }
                 }
             }
+        }
+
+        val reasoning = message.reasoning?.takeIf { it.isNotBlank() }
+        if (message.isAssistant && showThinking && reasoning != null) {
+            ThinkingBlock(
+                text = reasoning,
+                active = message.status == "streaming" && message.content.isBlank(),
+            )
+            Spacer(Modifier.height(6.dp))
         }
 
         if (message.status == "streaming" && message.content.isBlank()) {
@@ -1185,6 +1197,42 @@ private fun MessageBubble(
             }
             IconButton(onClick = onDelete, enabled = actionsEnabled) {
                 Icon(Icons.Outlined.Delete, contentDescription = "Delete message", modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThinkingBlock(text: String, active: Boolean) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .widthIn(max = 560.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (active) {
+                    CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                }
+                Text(
+                    if (active) "Thinking…" else "Thoughts",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            SelectionContainer {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

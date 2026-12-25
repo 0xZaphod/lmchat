@@ -77,6 +77,7 @@ fun SettingsScreen(
     var addingServer by remember { mutableStateOf(false) }
     var selectedDefault by remember { mutableStateOf(settings.host to settings.port) }
     var webSearch by remember { mutableStateOf(settings.webSearchEnabled) }
+    val showThinking by settings.showThinking.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -206,37 +207,22 @@ fun SettingsScreen(
             }
 
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    val setWebSearch: (Boolean) -> Unit = {
+                SettingsToggleCard(
+                    label = "Enable Web Access",
+                    checked = webSearch,
+                    onCheckedChange = {
                         webSearch = it
                         settings.webSearchEnabled = it
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { setWebSearch(!webSearch) }
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            "Enable Web Access",
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                        Switch(
-                            checked = webSearch,
-                            onCheckedChange = setWebSearch,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                checkedTrackColor = MaterialTheme.colorScheme.primary,
-                                uncheckedThumbColor = MaterialTheme.colorScheme.outline,
-                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                                uncheckedBorderColor = MaterialTheme.colorScheme.outline,
-                            ),
-                        )
-                    }
-                }
+                    },
+                )
+            }
+
+            item {
+                SettingsToggleCard(
+                    label = "Show Thinking",
+                    checked = showThinking,
+                    onCheckedChange = settings::setShowThinking,
+                )
             }
 
             item {
@@ -431,6 +417,41 @@ private fun EditServerDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+@Composable
+private fun SettingsToggleCard(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onCheckedChange(!checked) }
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                label,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                    uncheckedThumbColor = MaterialTheme.colorScheme.outline,
+                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+                ),
+            )
+        }
+    }
 }
 
 @Composable

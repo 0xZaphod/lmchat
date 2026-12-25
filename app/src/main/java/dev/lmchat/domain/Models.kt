@@ -117,6 +117,7 @@ data class UiMessage(
     val status: String, // "done" | "streaming" | "error"
     val error: String?,
     val attachments: List<Attachment> = emptyList(),
+    val reasoning: String? = null,
 ) {
     val isUser: Boolean get() = role == "user"
     val isAssistant: Boolean get() = role == "assistant"

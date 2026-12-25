@@ -65,6 +65,8 @@ data class ChunkChoice(
 data class ChunkDelta(
     val role: String? = null,
     val content: String? = null,
+    val reasoning_content: String? = null,
+    val reasoning: String? = null,
     val tool_calls: List<ToolCallDelta>? = null,
 )
 

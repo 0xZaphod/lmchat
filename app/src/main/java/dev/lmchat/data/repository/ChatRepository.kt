@@ -183,6 +183,7 @@ class ChatRepository(
             status = message.status,
             error = message.error,
             attachments = attachments.map { it.toDomain() },
+            reasoning = message.reasoning,
         )
 
     private fun AttachmentEntity.toDomain(): Attachment =
@@ -211,12 +212,14 @@ class ChatRepository(
         persistUserMessage: Boolean = true,
         webTools: Boolean = false,
         onToolActivity: (String?) -> Unit = {},
+        onReasoningProgress: (assistantId: String, fullText: String) -> Unit = { _, _ -> },
         onProgress: (assistantId: String, fullText: String) -> Unit,
     ): String {
     val ready = CompletableDeferred<String>()
     scope.launch(Dispatchers.IO) {
         val stream = ActiveStream()
         val assistantId = UUID.randomUUID().toString()
+        val reasoningBuffer = StringBuilder()
         try {
             synchronized(activeStreams) {
                 check(!activeStreams.containsKey(conversation.id)) { "A reply is already being generated for this chat." }
@@ -332,6 +335,7 @@ class ChatRepository(
             fun finalizeStreaming(status: String, error: String?) {
                 if (!finished.compareAndSet(false, true)) return
                 val text = buffer.toString()
+                val reasoning = reasoningBuffer.toString().ifBlank { null }
                 scope.launch {
                     writeMutex.lock()
                     try {
@@ -345,7 +349,7 @@ class ChatRepository(
                         } else {
                             // Kept even when blank so an empty-but-errored reply still
                             // shows its red error line instead of vanishing.
-                            messages.updateContent(assistantId, text, status, error)
+                            messages.updateContentAndReasoning(assistantId, text, reasoning, status, error)
                         }
                     } catch (_: Exception) {
                         // Best-effort persistence; the stream has already ended.
@@ -380,6 +384,32 @@ class ChatRepository(
                     val roundToolCalls = AtomicReference<List<ToolCall>>(emptyList())
                     lastFlushAt = 0L
 
+                    fun flushIfDue() {
+                        val now = System.currentTimeMillis()
+                        if (now - lastFlushAt < FLUSH_MS) return
+                        lastFlushAt = now
+                        val toWrite = buffer.toString()
+                        val toWriteReasoning = reasoningBuffer.toString().ifBlank { null }
+                        val seq = roundSeq.get()
+                        scope.launch {
+                            writeMutex.lock()
+                            try {
+                                if (!finished.get() && roundSeq.get() == seq) {
+                                    db.withTransaction {
+                                        persistContextTokens()
+                                        messages.updateContentAndReasoning(
+                                            assistantId, toWrite, toWriteReasoning, "streaming", null,
+                                        )
+                                    }
+                                }
+                            } catch (_: Exception) {
+                                // Non-fatal: we flush again and finalize later.
+                            } finally {
+                                writeMutex.unlock()
+                            }
+                        }
+                    }
+
                     stream.source = client.streamChat(
                         server = server,
                         request = request,
@@ -389,27 +419,13 @@ class ChatRepository(
                             val text = buffer.toString()
                             tokenTracker.output(text)
                             onProgress(assistantId, text)
-                            val now = System.currentTimeMillis()
-                            if (now - lastFlushAt >= FLUSH_MS) {
-                                lastFlushAt = now
-                                val toWrite = text
-                                val seq = roundSeq.get()
-                                scope.launch {
-                                    writeMutex.lock()
-                                    try {
-                                        if (!finished.get() && roundSeq.get() == seq) {
-                                            db.withTransaction {
-                                                persistContextTokens()
-                                                messages.updateContent(assistantId, toWrite, "streaming", null)
-                                            }
-                                        }
-                                    } catch (_: Exception) {
-                                        // Non-fatal: we flush again and finalize later.
-                                    } finally {
-                                        writeMutex.unlock()
-                                    }
-                                }
-                            }
+                            flushIfDue()
+                        },
+                        onReasoning = { delta ->
+                            if (finished.get()) return@streamChat
+                            reasoningBuffer.append(delta)
+                            onReasoningProgress(assistantId, reasoningBuffer.toString())
+                            flushIfDue()
                         },
                         onComplete = { _ ->
                             if (finished.get()) {
@@ -473,12 +489,14 @@ class ChatRepository(
                     // Any interim text belongs to the tool-call round, not the final reply.
                     roundSeq.incrementAndGet()
                     buffer.clear()
+                    reasoningBuffer.clear()
                     onProgress(assistantId, "")
+                    onReasoningProgress(assistantId, "")
                     writeMutex.withLock {
                         if (!finished.get()) {
                             db.withTransaction {
                                 persistContextTokens()
-                                messages.updateContent(assistantId, "", "streaming", null)
+                                messages.updateContentAndReasoning(assistantId, "", null, "streaming", null)
                             }
                         }
                     }
@@ -529,7 +547,13 @@ class ChatRepository(
             }
         } catch (error: Exception) {
             try {
-                messages.updateContent(assistantId, "", "error", error.message ?: "Couldn't start reply")
+                messages.updateContentAndReasoning(
+                    assistantId,
+                    "",
+                    reasoningBuffer.toString().ifBlank { null },
+                    "error",
+                    error.message ?: "Couldn't start reply",
+                )
             } finally {
                 releaseStream(conversation.id, stream)
             }

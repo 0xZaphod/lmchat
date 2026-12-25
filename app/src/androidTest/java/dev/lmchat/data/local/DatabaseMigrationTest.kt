@@ -14,7 +14,7 @@ class DatabaseMigrationTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test fun everySupportedVersionPreservesHistoryAttachmentsAndServers() = runBlocking {
-        for (version in 1..3) {
+        for (version in 1..4) {
             val name = "migration-$version.db"
             context.deleteDatabase(name)
             try {
@@ -31,6 +31,7 @@ class DatabaseMigrationTest {
                     assertEquals(if (version >= 3) 4096 else null, conversation.contextLimitOverride)
                     val messages = db.messageDao().observeByConversation("chat").first()
                     assertEquals("original text", messages.single().message.content)
+                    assertNull(messages.single().message.reasoning)
                     assertEquals("extracted text", messages.single().attachments.single().data)
                     val server = db.serverDao().observeAll().first().single()
                     assertEquals("test-key", server.apiKey)
@@ -103,6 +104,9 @@ class DatabaseMigrationTest {
                     db.execSQL("ALTER TABLE $table ADD COLUMN contextLimitOverride INTEGER")
                     db.execSQL("UPDATE $table SET serverType = 'OLLAMA', contextLimitOverride = 4096")
                 }
+            }
+            if (version >= 4) {
+                db.execSQL("ALTER TABLE conversations ADD COLUMN contextTokensEstimated INTEGER NOT NULL DEFAULT 0")
             }
             db.version = version
         }

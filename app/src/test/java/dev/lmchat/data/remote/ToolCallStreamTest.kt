@@ -58,19 +58,55 @@ class ToolCallStreamTest {
         }
     }
 
+    @Test fun reasoningDeltasAreDeliveredSeparatelyFromContent() {
+        MockWebServer().use { mock ->
+            mock.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody(
+                        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Think \"}}]}\n\n" +
+                            "data: {\"choices\":[{\"delta\":{\"reasoning\":\"more\"}}]}\n\n" +
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"Answer\"}}]}\n\n" +
+                            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+                            "data: [DONE]\n\n",
+                    ),
+            )
+            mock.start()
+            val done = CountDownLatch(1)
+            val reasoning = StringBuilder()
+            val tokens = StringBuilder()
+            var complete: String? = null
+            var failure: Throwable? = null
+            LmStudioClient(LmStudioClient.buildClient()).streamChat(
+                ServerInfo(mock.hostName, mock.port),
+                ChatRequest("model", emptyList()),
+                onToken = { tokens.append(it) },
+                onComplete = { complete = it; done.countDown() },
+                onError = { failure = it; done.countDown() },
+                onReasoning = { reasoning.append(it) },
+            )
+            assertTrue(done.await(5, TimeUnit.SECONDS))
+            assertNull(failure)
+            assertEquals("Think more", reasoning.toString())
+            assertEquals("Answer", tokens.toString())
+            assertEquals("Answer", complete)
+        }
+    }
+
     @Test fun nonStreamedJsonResponseDeliversContentThroughOnTokenAndOnComplete() {
         MockWebServer().use { mock ->
             mock.enqueue(
                 MockResponse()
                     .setHeader("Content-Type", "application/json")
                     .setBody(
-                        """{"choices":[{"message":{"role":"assistant","content":"Hello from JSON"},"finish_reason":"stop"}],""" +
+                        """{"choices":[{"message":{"role":"assistant","content":"Hello from JSON","reasoning_content":"Because"},"finish_reason":"stop"}],""" +
                             """"usage":{"prompt_tokens":4,"total_tokens":7}}""",
                     ),
             )
             mock.start()
             val done = CountDownLatch(1)
             val tokens = StringBuilder()
+            val reasoning = StringBuilder()
             var complete: String? = null
             var failure: Throwable? = null
             var usage: Int? = null
@@ -81,9 +117,11 @@ class ToolCallStreamTest {
                 onComplete = { complete = it; done.countDown() },
                 onError = { failure = it; done.countDown() },
                 onContextTokens = { usage = it },
+                onReasoning = { reasoning.append(it) },
             )
             assertTrue(done.await(5, TimeUnit.SECONDS))
             assertNull(failure)
+            assertEquals("Because", reasoning.toString())
             assertEquals("Hello from JSON", tokens.toString())
             assertEquals("Hello from JSON", complete)
             assertEquals(7, usage)

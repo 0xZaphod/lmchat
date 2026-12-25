@@ -94,6 +94,7 @@ class LmStudioClient(private val client: OkHttpClient) {
         onContextTokens: (Int) -> Unit = {},
         sessionId: String? = null,
         onToolCalls: (List<ToolCall>) -> Unit = {},
+        onReasoning: (String) -> Unit = {},
     ): EventSource {
         val okRequest = chatHttpRequest(server, request, sessionId)
 
@@ -143,7 +144,11 @@ class LmStudioClient(private val client: OkHttpClient) {
                         buffer.append(token)
                         onToken(token)
                     }
-                    recordToolCalls(choice?.delta?.tool_calls)
+                    val delta = choice?.delta
+                    val reasoning = delta?.reasoning_content?.takeIf { it.isNotEmpty() }
+                        ?: delta?.reasoning?.takeIf { it.isNotEmpty() }
+                    if (reasoning != null) onReasoning(reasoning)
+                    recordToolCalls(delta?.tool_calls)
                     // Process text first: usage on the same frame includes it.
                     chunk.usage?.contextTokens?.takeIf { it >= 0 }?.let(onContextTokens)
                 } catch (_: Exception) {
@@ -193,6 +198,15 @@ class LmStudioClient(private val client: OkHttpClient) {
                             val message = root.jsonObject["choices"]?.jsonArray
                                 ?.firstOrNull()?.jsonObject
                                 ?.get("message")?.jsonObject
+                            val reasoning = (message?.get("reasoning_content") as? JsonPrimitive)
+                                ?.takeUnless { it is JsonNull }
+                                ?.contentOrNull
+                                ?.takeIf { it.isNotEmpty() }
+                                ?: (message?.get("reasoning") as? JsonPrimitive)
+                                    ?.takeUnless { it is JsonNull }
+                                    ?.contentOrNull
+                                    ?.takeIf { it.isNotEmpty() }
+                            if (reasoning != null) onReasoning(reasoning)
                             val calls = (message?.get("tool_calls") as? JsonArray)
                                 ?.mapNotNull { element ->
                                     runCatching {

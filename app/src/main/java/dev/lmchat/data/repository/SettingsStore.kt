@@ -20,6 +20,14 @@ class SettingsStore(context: Context) {
     private val imageOverrides = MutableStateFlow(prefs.getStringSet("image_model_overrides", emptySet())!!.toSet())
     val allowedImageModels = imageOverrides.asStateFlow()
 
+    private val showThinkingFlow = MutableStateFlow(prefs.getBoolean(KEY_SHOW_THINKING, true))
+    val showThinking = showThinkingFlow.asStateFlow()
+
+    fun setShowThinking(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_THINKING, enabled).apply()
+        showThinkingFlow.value = enabled
+    }
+
     private fun imageModelKey(server: ServerInfo, model: String): String = JsonArray(listOf(
         JsonPrimitive(server.baseUrl.removeSuffix("/v1")), JsonPrimitive(model),
     )).toString()
@@ -86,5 +94,6 @@ class SettingsStore(context: Context) {
         private const val KEY_MODEL = "preferred_model"
         private const val KEY_SYSTEM_PROMPT = "system_prompt"
         private const val KEY_WEB_SEARCH = "web_search_enabled"
+        private const val KEY_SHOW_THINKING = "show_thinking"
     }
 }

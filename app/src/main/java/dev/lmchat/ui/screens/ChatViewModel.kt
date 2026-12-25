@@ -42,6 +42,7 @@ class ChatViewModel(
 
     /** Live per-message text for in-flight responses (id -> full text). */
     private val liveText = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val liveReasoning = MutableStateFlow<Map<String, String>>(emptyMap())
     private var retryingMessageId: String? = null
     private val operationInProgress = MutableStateFlow(false)
     private var sendInProgress: Boolean
@@ -53,10 +54,13 @@ class ChatViewModel(
     private var refreshedContextDuringStream = false
 
     val messages: StateFlow<List<UiMessage>> =
-        combine(repo.observeMessages(conversationId), liveText) { list, live ->
+        combine(repo.observeMessages(conversationId), liveText, liveReasoning) { list, live, reasoning ->
             list.map { m ->
                 if (m.status == "streaming") {
-                    m.copy(content = live[m.id] ?: m.content)
+                    m.copy(
+                        content = live[m.id] ?: m.content,
+                        reasoning = reasoning[m.id] ?: m.reasoning,
+                    )
                 } else {
                     m
                 }
@@ -264,6 +268,14 @@ class ChatViewModel(
         }
     }
 
+    private fun onReasoningProgress(id: String, fullText: String) {
+        liveReasoning.value = if (fullText.isEmpty()) {
+            liveReasoning.value - id
+        } else {
+            liveReasoning.value + (id to fullText)
+        }
+    }
+
     private fun onStreamProgress(id: String, fullText: String) {
         liveText.value = liveText.value + (id to fullText)
         if (!refreshedContextDuringStream) {
@@ -306,6 +318,7 @@ class ChatViewModel(
                     userAttachments = attachments,
                     webTools = settings.webSearchEnabled,
                     onToolActivity = { _toolStatus.value = it },
+                    onReasoningProgress = ::onReasoningProgress,
                     onProgress = ::onStreamProgress,
                 )
                 // Wait until the assistant message settles (row either final or
@@ -315,6 +328,7 @@ class ChatViewModel(
                     row == null || row.status != "streaming"
                 }
                 liveText.value = liveText.value - assistantId
+                liveReasoning.value = liveReasoning.value - assistantId
                 // LM Studio may JIT-load a model on its first request. Once it
                 // has loaded, /api/v1/models can report the configured context.
                 refreshContextLimit()
@@ -369,6 +383,7 @@ class ChatViewModel(
                     persistUserMessage = false,
                     webTools = settings.webSearchEnabled,
                     onToolActivity = { _toolStatus.value = it },
+                    onReasoningProgress = ::onReasoningProgress,
                     onProgress = ::onStreamProgress,
                 )
                 repo.observeMessages(conversationId).first { list ->
@@ -376,6 +391,7 @@ class ChatViewModel(
                     row == null || row.status != "streaming"
                 }
                 liveText.value = liveText.value - assistantId
+                liveReasoning.value = liveReasoning.value - assistantId
                 refreshContextLimit()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -479,6 +495,7 @@ class ChatViewModel(
                     persistUserMessage = false,
                     webTools = settings.webSearchEnabled,
                     onToolActivity = { _toolStatus.value = it },
+                    onReasoningProgress = ::onReasoningProgress,
                     onProgress = ::onStreamProgress,
                 )
                 repo.observeMessages(conversationId).first { list ->
@@ -486,6 +503,7 @@ class ChatViewModel(
                     row == null || row.status != "streaming"
                 }
                 liveText.value = liveText.value - assistantId
+                liveReasoning.value = liveReasoning.value - assistantId
                 refreshContextLimit()
             } catch (cancelled: CancellationException) {
                 throw cancelled

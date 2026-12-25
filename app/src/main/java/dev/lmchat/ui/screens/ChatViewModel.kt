@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import dev.lmchat.AppContainer
 import dev.lmchat.data.local.ConversationEntity
 import dev.lmchat.data.local.ServerEntity
+import dev.lmchat.domain.serverAddress
 import dev.lmchat.data.remote.GoUsage
 import dev.lmchat.domain.Attachment
 import dev.lmchat.domain.AttachmentKind
@@ -26,6 +27,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 
 class ChatViewModel(
@@ -333,7 +336,7 @@ class ChatViewModel(
                 val conv = conversation.first() ?: return@launch
                 pendingAttachments.value = emptyList()
                 val assistantId = repo.sendChat(
-                    conversation = conv,
+                    conversation = conv.copy(systemPrompt = promptFor(s)),
                     server = s,
                     model = model,
                     userText = text,
@@ -398,7 +401,7 @@ class ChatViewModel(
                 val conv = conversation.first() ?: return@launch
                 repo.deleteMessage(assistantMessageId)
                 val assistantId = repo.sendChat(
-                    conversation = conv,
+                    conversation = conv.copy(systemPrompt = promptFor(s)),
                     server = s,
                     model = model,
                     userText = previousUser.content,
@@ -511,7 +514,7 @@ class ChatViewModel(
                 repo.deleteMessagesAfter(conversationId, userMessageId)
                 val conv = conversation.first() ?: return@launch
                 val assistantId = repo.sendChat(
-                    conversation = conv,
+                    conversation = conv.copy(systemPrompt = promptFor(s)),
                     server = s,
                     model = model,
                     userText = promptText,
@@ -566,39 +569,70 @@ class ChatViewModel(
         pendingAttachments.value = pendingAttachments.value.filterNot { it === attachment }
     }
 
+    private fun promptFor(server: ServerInfo): String? =
+        settings.systemPromptFor(server).trim().ifBlank { null }
+
+    /** Per-chat switch to a saved server: never rewrites the row or global default. */
+    fun selectSavedServer(saved: ServerEntity) {
+        applyServerToConversation(saved.info, saved.host, saved.port)
+    }
+
+    /** Per-chat switch via manual entry: remembers endpoint without touching default or saved metadata. */
     fun updateServerInfo(info: ServerInfo) {
         val host = info.host.trim()
         val port = info.port
         if (host.isBlank() || port !in 1..65535) return
-        settings.useServer(info)
-        metadataResult.value = null
-        selectedModel.value = null
-        models.value = emptyList()
         viewModelScope.launch {
-            val conv = repo.observeConversation(conversationId).first() ?: return@launch
-            repo.updateConversation(
-                conv.copy(
-                    host = host.trim().takeIf { it.isNotBlank() },
-                    port = port,
-                    model = selectedModel.value,
+            val existing = serverRepo.observeAll().first()
+                .firstOrNull { it.info.baseUrl.equals(info.baseUrl, ignoreCase = true) }
+            val row = if (existing != null) {
+                val key = info.apiKey?.takeIf { it.isNotBlank() } ?: existing.apiKey
+                existing.copy(
+                    apiKey = key,
                     serverType = info.type.name,
-                    contextLimitOverride = info.contextLimitOverride,
-                ),
-            )
-            serverRepo.save(
+                    contextLimitOverride = info.contextLimitOverride ?: existing.contextLimitOverride,
+                ).also { updated ->
+                    if (updated != existing) serverRepo.save(updated)
+                }
+            } else {
                 ServerEntity(
                     id = "srv_${host}_${port}",
-                    name = "$host:$port",
+                    name = if (info.type.fixedUrl != null) info.type.label else serverAddress(host, port),
                     host = host,
                     port = port,
-                    apiKey = info.apiKey,
+                    apiKey = info.apiKey?.takeIf { it.isNotBlank() },
                     createdAt = System.currentTimeMillis(),
                     serverType = info.type.name,
                     contextLimitOverride = info.contextLimitOverride,
-                )
-            )
-            refreshModels()
+                ).also { serverRepo.save(it) }
+            }
+            applyServerToConversationSuspend(row.info, row.host, row.port)
         }
+    }
+
+    private fun applyServerToConversation(serverInfo: ServerInfo, host: String, port: Int) {
+        viewModelScope.launch { applyServerToConversationSuspend(serverInfo, host, port) }
+    }
+
+    private suspend fun applyServerToConversationSuspend(serverInfo: ServerInfo, host: String, port: Int) {
+        metadataResult.value = null
+        selectedModel.value = null
+        models.value = emptyList()
+        val conv = repo.observeConversation(conversationId).first() ?: return
+        repo.updateConversation(
+            conv.copy(
+                host = host,
+                port = port,
+                model = null,
+                serverType = serverInfo.type.name,
+                contextLimitOverride = serverInfo.contextLimitOverride,
+                systemPrompt = promptFor(serverInfo),
+            ),
+        )
+        withTimeoutOrNull(5_000) {
+            serverFlow.first { it != null && it.baseUrl == serverInfo.baseUrl }
+        }
+        refreshModels()
     }
 
     fun rename(title: String) {
@@ -611,9 +645,12 @@ class ChatViewModel(
         viewModelScope.launch {
             try {
                 repo.deleteConversationIfEmpty(conversationId)
-            } finally {
-                onDone()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Best-effort cleanup must never block leaving the chat.
             }
+            if (isActive) onDone()
         }
     }
 
@@ -622,10 +659,17 @@ class ChatViewModel(
     }
 
     fun deleteConversation(onDone: () -> Unit) {
+        if (exitInProgress) return
+        exitInProgress = true
         viewModelScope.launch {
             repo.stopStreaming(conversationId)
-            repo.deleteConversation(conversationId)
-            onDone()
+            try {
+                repo.deleteConversation(conversationId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+            }
+            if (isActive) onDone()
         }
     }
 

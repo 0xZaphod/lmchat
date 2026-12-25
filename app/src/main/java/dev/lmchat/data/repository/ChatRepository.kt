@@ -122,7 +122,7 @@ class ChatRepository(
         conversations.updateTitle(id, title.trim().ifBlank { "Untitled" }, System.currentTimeMillis())
     }
 
-    suspend fun deleteConversation(id: String) {
+    suspend fun deleteConversation(id: String) = db.withTransaction {
         messages.deleteByConversation(id)
         conversations.delete(id)
     }
@@ -219,19 +219,21 @@ class ChatRepository(
         onProgress: (assistantId: String, fullText: String) -> Unit,
     ): String {
     val ready = CompletableDeferred<String>()
+    // Register synchronously before launching IO work so an immediate Back exit
+    // cannot mistake a just-started chat for an unused empty one.
+    val stream = ActiveStream()
+    try {
+        synchronized(activeStreams) {
+            check(!activeStreams.containsKey(conversation.id)) { "A reply is already being generated for this chat." }
+            activeStreams[conversation.id] = stream
+        }
+    } catch (error: Exception) {
+        ready.completeExceptionally(error)
+        return ready.await()
+    }
     scope.launch(Dispatchers.IO) {
-        val stream = ActiveStream()
         val assistantId = UUID.randomUUID().toString()
         val reasoningBuffer = StringBuilder()
-        try {
-            synchronized(activeStreams) {
-                check(!activeStreams.containsKey(conversation.id)) { "A reply is already being generated for this chat." }
-                activeStreams[conversation.id] = stream
-            }
-        } catch (error: Exception) {
-            ready.completeExceptionally(error)
-            return@launch
-        }
         try {
             onStreamStart(conversation.id)
             val now = System.currentTimeMillis()

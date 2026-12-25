@@ -27,6 +27,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +55,10 @@ fun ScannerSection(
     val context = LocalContext.current
     val container = (context.applicationContext as LMChatApplication).container
     val viewModel: ScannerViewModel = viewModel(factory = ScannerViewModel.factory(container))
+    // Collapsing the section disposes only this composable, so stop any scan explicitly.
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.stop() }
+    }
 
     val portText by viewModel.portText.collectAsState()
     val scanning by viewModel.scanning.collectAsState()

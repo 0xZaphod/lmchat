@@ -515,7 +515,7 @@ private fun EditServerDialog(
                 }
                 OutlinedTextField(
                     systemPrompt, { systemPrompt = it }, label = { Text("System prompt") },
-                    placeholder = { Text("Optional instructions sent with every chat") }, minLines = 3, maxLines = 5,
+                    placeholder = { Text("Optional instructions sent to this server") }, minLines = 3, maxLines = 5,
                 )
             }
         },

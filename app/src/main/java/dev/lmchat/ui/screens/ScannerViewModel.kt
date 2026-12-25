@@ -7,6 +7,7 @@ import dev.lmchat.AppContainer
 import dev.lmchat.data.local.ServerEntity
 import dev.lmchat.data.scanner.NetworkScanner
 import dev.lmchat.domain.DiscoveredServer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -141,6 +142,8 @@ class ScannerViewModel(
                 if (_results.value.isEmpty()) {
                     _notice.value = "No open ports found on $p."
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 _finished.value = true
                 _notice.value = "Scan failed."

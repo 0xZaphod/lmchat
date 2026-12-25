@@ -18,11 +18,11 @@ In Settings, scan for a server or enter its address, then choose a model and sta
 - **Documents** — attach PDF, TXT, MD, CSV, JSON, XML, HTML, or source files; text is extracted and inlined into the prompt (8 MiB per file, at most 200 PDF pages, extracted text capped at 120,000 characters)
 - **Network scanner** — finds compatible LLM servers on your local network, with common port shortcuts
 - **Multiple chats** — conversation history persisted locally (Room), rename & delete
-- **OpenCode Go & Zen** — connect to OpenCode's hosted inference endpoints with your API key
+- **OpenCode Go & Zen** — connect to OpenCode's hosted inference endpoints with your API key; Go's 5-hour, weekly, and monthly usage meters appear in the context ring popup
 - **Web access** — optional setting lets models search DuckDuckGo and read fetched pages (requires tool calling)
 - **Visible thinking** — reasoning models' thoughts stream in a scrollable, collapsible block; control it with **Expand Thinking** in Settings
-- **Saved servers** — keep a list of servers, switch per chat or set a default; each chat remembers its server address and port, while API keys and saved server settings are shared
-- **Model picker** — choose from the server’s available models for each conversation
+- **Saved servers** — keep a list of servers, switch per chat or set a default; each chat remembers its server address and port, while API keys and saved server settings are shared; each server can store its own preferred model and system prompt
+- **Model picker** — choose from the server’s available models in a searchable bottom sheet
 
 ## Install
 

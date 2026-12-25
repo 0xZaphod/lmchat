@@ -526,7 +526,8 @@ fun ChatScreen(
                 contextRing = {
                     ContextRing(
                         estimatedTokens = estimateContextTokens(
-                            systemPrompt = conversation?.systemPrompt,
+                            systemPrompt = server?.let { container.settings.systemPromptFor(it) }?.trim()?.ifBlank { null }
+                                ?: conversation?.systemPrompt,
                             messages = messages,
                             pendingAttachments = pending,
                         ),
@@ -534,6 +535,7 @@ fun ChatScreen(
                         contextTokensEstimated = contextTokensEstimated,
                         contextLimit = contextLimit,
                         contextLimitLoading = contextLimitLoading,
+                        isGoServer = server?.type == ServerType.OPENCODE_GO,
                         goUsage = if (server?.type == ServerType.OPENCODE_GO) goUsage else null,
                         onRefreshGoUsage = viewModel::refreshGoUsage,
                     )
@@ -563,10 +565,13 @@ fun ChatScreen(
             currentServer = server,
             initialHost = conversation?.host ?: (server?.host ?: ""),
             initialPort = conversation?.port ?: (server?.port ?: 0),
-            initialApiKey = server?.apiKey.orEmpty(),
             initialType = server?.type ?: ServerType.AUTO,
             initialContextLimit = server?.contextLimitOverride,
             onDismiss = { showServerDialog = false },
+            onSelectSaved = { saved ->
+                viewModel.selectSavedServer(saved)
+                showServerDialog = false
+            },
             onConnect = { info ->
                 viewModel.updateServerInfo(info)
                 showServerDialog = false
@@ -831,6 +836,7 @@ private fun ContextRing(
     contextTokensEstimated: Boolean,
     contextLimit: Int?,
     contextLimitLoading: Boolean,
+    isGoServer: Boolean,
     goUsage: GoUsage?,
     onRefreshGoUsage: () -> Unit,
 ) {
@@ -862,7 +868,7 @@ private fun ContextRing(
                 }
                 .clickable {
                     open = true
-                    if (goUsage != null) onRefreshGoUsage()
+                    if (isGoServer) onRefreshGoUsage()
                 },
         ) {
             Canvas(Modifier.size(28.dp)) {
@@ -933,7 +939,7 @@ private fun ContextRing(
                         "Month" to usage.monthly,
                     ).mapNotNull { (label, window) -> window?.let { label to it } }
                 }.orEmpty()
-                if (windows.isNotEmpty()) {
+                if (isGoServer) {
                     // Ticks only while the popup is open so reset countdowns stay current.
                     var now by remember { mutableStateOf(System.currentTimeMillis()) }
                     LaunchedEffect(Unit) {
@@ -960,6 +966,14 @@ private fun ContextRing(
                                 modifier = Modifier.size(15.dp),
                             )
                         }
+                    }
+                    if (windows.isEmpty()) {
+                        Text(
+                            "Usage unavailable — tap refresh to retry",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        )
                     }
                     windows.forEach { (label, window) ->
                         val textColor = if (window.rateLimited) MaterialTheme.colorScheme.error
@@ -1651,16 +1665,17 @@ private fun ServerDialog(
     currentServer: ServerInfo?,
     initialHost: String,
     initialPort: Int,
-    initialApiKey: String,
     initialType: ServerType,
     initialContextLimit: Int?,
     onDismiss: () -> Unit,
+    onSelectSaved: (dev.lmchat.data.local.ServerEntity) -> Unit,
     onConnect: (ServerInfo) -> Unit,
     onScan: () -> Unit,
 ) {
     var host by remember { mutableStateOf(initialHost) }
     var port by remember { mutableStateOf(initialPort.toString()) }
-    var apiKey by remember { mutableStateOf(initialApiKey) }
+    // Never pre-fill another server's key into a manual server form.
+    var apiKey by remember { mutableStateOf("") }
     var showManualForm by remember { mutableStateOf(false) }
     var type by remember { mutableStateOf(initialType) }
 
@@ -1723,7 +1738,7 @@ private fun ServerDialog(
                             val isSelected = saved.info.baseUrl == currentServer?.baseUrl
                             Surface(
                                 onClick = {
-                                    onConnect(saved.info)
+                                    onSelectSaved(saved)
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (isSelected) MaterialTheme.colorScheme.primaryContainer

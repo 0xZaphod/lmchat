@@ -42,8 +42,13 @@ class ChatListViewModel(private val container: AppContainer) : ViewModel() {
             )
         }.stateIn(viewModelScope, SharingStarted.Eagerly, ChatListUiState())
 
+    private var creatingChat = false
+
     fun newChat(onCreated: (String) -> Unit) {
+        if (creatingChat) return
+        creatingChat = true
         viewModelScope.launch {
+            try {
             // Settings can change while this ViewModel remains on the navigation
             // back stack, so read the persisted values when creating the chat.
             val hostValue = settings.host
@@ -58,7 +63,10 @@ class ChatListViewModel(private val container: AppContainer) : ViewModel() {
                 model = server?.let { settings.preferredModelFor(it).ifBlank { null } },
                 systemPrompt = server?.let { settings.systemPromptFor(it) },
             )
-            onCreated(conv.id)
+                onCreated(conv.id)
+            } finally {
+                creatingChat = false
+            }
         }
     }
 

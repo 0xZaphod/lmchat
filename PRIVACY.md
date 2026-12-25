@@ -20,6 +20,8 @@ LMChat disables Android cloud backup and excludes app data from Android backup a
 
 When Web Access is enabled, search queries are sent to DuckDuckGo and pages requested by the model are fetched directly from their hosts. Those services receive normal request information, including your IP address; search queries and fetched URLs are not sent to the developer.
 
+For OpenCode Go servers, LMChat requests `https://opencode.ai/inference/go/v1/usage` with your OpenCode API key when a Go chat opens and after each reply (and when you refresh the Go limits popup) to display your 5-hour, weekly, and monthly usage meters. OpenCode receives normal request information, including your IP address.
+
 LMChat checks GitHub for the latest stable release when the app opens and when you request an update check. Downloading an update contacts GitHub's download infrastructure. GitHub receives normal request information, including your IP address; chat content and server API keys are not included in these update requests.
 
 The network scanner probes addresses on the selected local IPv4 subnet when you start a scan. It does not upload scan results to the developer. Opening a link in a response uses your device's link handler, whose privacy behavior is separate.

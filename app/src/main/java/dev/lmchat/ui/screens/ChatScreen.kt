@@ -1212,8 +1212,8 @@ private fun MessageBubble(
 
 @Composable
 private fun ThinkingBlock(text: String, active: Boolean, expandable: Boolean) {
-    var collapsed by rememberSaveable { mutableStateOf(false) }
-    val expanded = expandable && !collapsed
+    var override by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val expanded = override ?: expandable
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
     val maxTextHeight = with(density) {
@@ -1235,7 +1235,7 @@ private fun ThinkingBlock(text: String, active: Boolean, expandable: Boolean) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .let { if (expandable) it.clickable { collapsed = !collapsed } else it }
+                    .clickable { override = !expanded }
                     .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1249,14 +1249,12 @@ private fun ThinkingBlock(text: String, active: Boolean, expandable: Boolean) {
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                if (expandable) {
-                    Icon(
-                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (expanded) "Collapse thinking" else "Expand thinking",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse thinking" else "Expand thinking",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
             }
             if (!expanded) {
                 Spacer(Modifier.height(4.dp))

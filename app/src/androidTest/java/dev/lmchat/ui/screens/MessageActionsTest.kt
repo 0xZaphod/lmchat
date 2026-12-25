@@ -8,6 +8,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -53,8 +57,9 @@ class MessageActionsTest {
         }
         val chat = runBlocking { container.chatRepository.createConversation(ServerInfo(server.url("/").toString(), server.port), "actions-test", null) }
         try { test(chat.id, requests) } finally {
-            runBlocking { container.chatRepository.deleteConversation(chat.id) }
-            server.shutdown()
+            runBlocking(kotlinx.coroutines.NonCancellable) {
+                try { container.chatRepository.deleteConversation(chat.id) } finally { server.shutdown() }
+            }
         }
     }
 
@@ -117,13 +122,50 @@ class MessageActionsTest {
         assertTrue(requests.isEmpty())
     }
 
+    @Test fun tappingOlderAssistantNativeTextRevealsActionsAndSwipeScrolls() {
+        val chat = runBlocking { container.chatRepository.createConversation(null, null, null) }
+        try {
+            runBlocking {
+                repeat(10) { i ->
+                    container.database.messageDao().insert(
+                        MessageEntity(UUID.randomUUID().toString(), chat.id, "assistant",
+                            "Plain body number $i has plain words without markup", i.toLong()),
+                    )
+                }
+                container.database.messageDao().insert(
+                    MessageEntity(UUID.randomUUID().toString(), chat.id, "user", "Last user prompt at bottom", 50),
+                )
+            }
+            compose.setContent { LMChatTheme { ChatScreen(chat.id, {}, {}) } }
+            compose.onNodeWithText("Last user prompt at bottom").assertIsDisplayed()
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
+            compose.waitForIdle()
+
+            val targetText = "Plain body number 5 has plain words without markup"
+            androidx.test.espresso.Espresso.onView(androidx.test.espresso.matcher.ViewMatchers.withText(targetText))
+                .perform(androidx.test.espresso.action.ViewActions.click())
+            compose.onNodeWithContentDescription("Copy message").assertIsDisplayed()
+
+            androidx.test.espresso.Espresso.onView(androidx.test.espresso.matcher.ViewMatchers.withText(targetText))
+                .perform(androidx.test.espresso.action.ViewActions.swipeUp())
+            compose.waitForIdle()
+            compose.onNodeWithText("Last user prompt at bottom").assertIsDisplayed()
+        } finally {
+            runBlocking(kotlinx.coroutines.NonCancellable) {
+                container.chatRepository.deleteConversation(chat.id)
+            }
+        }
+    }
+
     @Test fun messageIconsEditRegenerateAndDelete() = withChat { chat, requests ->
         val user = insert(chat, "user", "Original prompt", 1)
         insert(chat, "assistant", "Old reply", 2)
         val vm = showChat(chat)
+        // Latest message shows compact actions; older messages reveal them on tap.
+        assertTrue(compose.onAllNodesWithContentDescription("Edit and resend").fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithText("Original prompt").performTouchInput { click() }
         compose.onNodeWithContentDescription("Edit and resend").assertIsDisplayed()
         compose.onAllNodesWithContentDescription("Regenerate reply")[0].assertIsDisplayed()
-        compose.onAllNodesWithContentDescription("Delete message")[0].assertIsDisplayed()
         compose.onNodeWithContentDescription("Edit and resend").performClick()
         compose.onNode(hasSetTextAction() and androidx.compose.ui.test.hasText("Original prompt")).performTextReplacement("Edited prompt")
         compose.onNodeWithText("Resend").performClick()
@@ -131,7 +173,10 @@ class MessageActionsTest {
         assertEquals(1, requests.size)
         assertTrue(requests.single().contains("Edited prompt"))
         assertFalse(requests.single().contains("Old reply"))
-        compose.onAllNodesWithContentDescription("Delete message")[1].performClick()
+        val deleteNodes = compose.onAllNodesWithContentDescription("Delete message").fetchSemanticsNodes()
+        val maxTop = deleteNodes.maxOf { it.boundsInRoot.top }
+        val deleteIndex = deleteNodes.indexOfFirst { it.boundsInRoot.top == maxTop }
+        compose.onAllNodesWithContentDescription("Delete message")[deleteIndex].performClick()
         compose.onNodeWithText("Delete").performClick()
         compose.waitUntil(10000) { vm.messages.value.size == 1 && !vm.isBusy.value }
         assertEquals(user, vm.messages.value.single().id)

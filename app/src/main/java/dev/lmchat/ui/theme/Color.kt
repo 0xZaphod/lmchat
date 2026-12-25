@@ -3,13 +3,13 @@ package dev.lmchat.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // Dark-first palette (the app is always dark by design).
-val LMBackground = Color(0xFF101318)
-val LMSurface = Color(0xFF161A21)
+val LMBackground = Color(0xFF0E1116)
+val LMSurface = Color(0xFF181D26)
 val LMOnSurface = Color(0xFFE2E5EA)
-val LMOnSurfaceVariant = Color(0xFFA3AAB8)
-val LMSurfaceVariant = Color(0xFF1E232C)
-val LMOutline = Color(0xFF2A3140)
-val LMOutlineVariant = Color(0xFF232936)
+val LMOnSurfaceVariant = Color(0xFFA7AFBD)
+val LMSurfaceVariant = Color(0xFF252C38)
+val LMOutline = Color(0xFF3D4758)
+val LMOutlineVariant = Color(0xFF2B3341)
 
 val LMPrimary = Color(0xFF8AB4F8)
 val LMOnPrimary = Color(0xFF0A1F44)
@@ -26,4 +26,3 @@ val LMOnError = Color(0xFF410E0B)
 
 // Top-bar connection indicator: green only when the last probe found a working server.
 val LMConnectionOk = Color(0xFF6FCF73)
-

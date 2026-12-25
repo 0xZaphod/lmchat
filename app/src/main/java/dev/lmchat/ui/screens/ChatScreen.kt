@@ -14,9 +14,13 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Canvas
@@ -40,6 +44,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -48,23 +53,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
@@ -105,29 +115,33 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
@@ -135,6 +149,7 @@ import dev.lmchat.ui.components.AssistantMarkdown
 import dev.lmchat.LMChatApplication
 import dev.lmchat.data.remote.GoUsage
 import dev.lmchat.data.util.AttachmentImportException
+import kotlinx.coroutines.flow.first
 import dev.lmchat.data.util.AttachmentFactory
 import dev.lmchat.domain.Attachment
 import dev.lmchat.domain.AttachmentKind
@@ -147,6 +162,7 @@ import dev.lmchat.domain.serverAddress
 import dev.lmchat.domain.serverPort
 import dev.lmchat.domain.ServerType
 import dev.lmchat.domain.UiMessage
+import dev.lmchat.ui.theme.LMConnectionOk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -207,8 +223,8 @@ fun ChatScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
 
-    val listState = rememberLazyListState()
-    val showJumpToBottom by remember { derivedStateOf { listState.canScrollForward } }
+    val listState = remember(conversationId) { LazyListState() }
+    val showJumpToBottom by remember { derivedStateOf { listState.canScrollBackward } }
     val isScrolling by remember { derivedStateOf { listState.isScrollInProgress } }
     val launchScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -321,6 +337,26 @@ fun ChatScreen(
     }
 
     var followResponse by remember(conversationId) { mutableStateOf(true) }
+    var initialReady by rememberSaveable(conversationId) { mutableStateOf(false) }
+    val prewarmContentColor = MaterialTheme.colorScheme.onSurface.toArgb()
+    val prewarmLinkColor = MaterialTheme.colorScheme.primary.toArgb()
+    val prewarmCodeColor = MaterialTheme.colorScheme.surfaceContainerHigh.toArgb()
+    val prewarmOutlineColor = MaterialTheme.colorScheme.outline.toArgb()
+
+    // Pre-parse recent assistant replies (bounded size) before LazyColumn's first measure.
+    LaunchedEffect(conversationId) {
+        if (initialReady) return@LaunchedEffect
+        val initial = container.chatRepository.observeMessages(conversationId).first()
+        val warmSources = initial.asReversed()
+            .filter { it.isAssistant && it.content.isNotBlank() && it.content.length <= 20_000 }
+            .take(2)
+            .map { it.content }
+        dev.lmchat.ui.components.prewarmAssistantMarkdown(
+            context, warmSources, prewarmContentColor, prewarmLinkColor, prewarmCodeColor, prewarmOutlineColor,
+        )
+        initialReady = true
+    }
+
     val messageScrollConnection = remember(listState, conversationId) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -336,52 +372,89 @@ fun ChatScreen(
             Triple(listState.layoutInfo, listState.isScrollInProgress, followResponse)
         }.collect { (_, scrolling, following) ->
             if (scrolling) return@collect
-            // Reaching the bottom manually resumes following before Markdown
-            // catches up with text held back during the user's gesture.
-            if (!following && !listState.canScrollForward) followResponse = true
+            // reverseLayout: canScrollBackward == can scroll toward index 0 (latest message at bottom).
+            if (!following && !listState.canScrollBackward) followResponse = true
             if (!followResponse) return@collect
-            // Never scroll from a layout notification itself: native TextView
-            // remeasurement can still be on the stack. Coalesce growth and run
-            // on a later main-loop turn, then recheck user ownership.
             delay(16)
-            if (followResponse && !listState.isScrollInProgress && listState.canScrollForward) {
-                val count = listState.layoutInfo.totalItemsCount
-                if (count > 0) listState.scrollToItem(count - 1, Int.MAX_VALUE)
+            if (followResponse && !listState.isScrollInProgress && listState.canScrollBackward) {
+                listState.scrollToItem(0, 0)
             }
         }
     }
 
+    val serverDisplayLabel = server?.let { active ->
+        savedServers.firstOrNull { it.info.baseUrl == active.baseUrl }?.name?.takeIf { it.isNotBlank() }
+            ?: active.label.removePrefix("https://")
+    } ?: if (connection == ConnectionStatus.CHECKING) "Connecting…" else "No server configured"
+
     Scaffold(
         topBar = {
             TopAppBar(
+                expandedHeight = 84.dp,
                 title = {
-                    Column(
-                        modifier = Modifier.clickable(enabled = !isStreaming) { showModelPicker = true },
-                    ) {
+                    Column {
                         Text(
-                            conversation?.title ?: "Chat",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            conversation?.title.orEmpty(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = !isStreaming) { showModelPicker = true }
+                                .padding(vertical = 1.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
-                                selectedModel ?: "Select model",
-                                style = MaterialTheme.typography.titleMedium,
+                                selectedModel ?: if (conversation == null) "" else "Select model",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = if (selectedModel == null) MaterialTheme.colorScheme.onSurfaceVariant
-                                    else MaterialTheme.colorScheme.onSurface,
+                                    else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f, fill = false),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Icon(
-                                Icons.Default.KeyboardArrowDown,
+                                Icons.Outlined.KeyboardArrowDown,
                                 contentDescription = "Choose model",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { showServerDialog = true }
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "Server $serverDisplayLabel"
+                                    stateDescription = when (connection) {
+                                        ConnectionStatus.CONNECTED -> "Connected"
+                                        ConnectionStatus.ERROR -> "Connection error"
+                                        ConnectionStatus.CHECKING -> "Checking connection"
+                                    }
+                                }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = when (connection) {
+                                    ConnectionStatus.CONNECTED -> LMConnectionOk
+                                    ConnectionStatus.ERROR -> MaterialTheme.colorScheme.error
+                                    ConnectionStatus.CHECKING -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(7.dp),
+                            ) {}
+                            Text(
+                                serverDisplayLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -392,10 +465,6 @@ fun ChatScreen(
                     }
                 },
                 actions = {
-                    ConnectionStatusButton(
-                        status = connection,
-                        onOpenServer = { showServerDialog = true },
-                    )
                     Box {
                         IconButton(onClick = { optionsMenuOpen = true }) {
                             Icon(Icons.Default.MoreVert, contentDescription = "Chat options")
@@ -430,7 +499,7 @@ fun ChatScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ),
             )
         },
@@ -443,18 +512,31 @@ fun ChatScreen(
                 .consumeWindowInsets(padding),
         ) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (initialReady && messages.isEmpty()) {
+                    EmptyChatWelcome(
+                        model = selectedModel,
+                        serverLabel = serverDisplayLabel,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+                if (!initialReady) return@Box
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize().nestedScroll(messageScrollConnection),
+                    // Bottom-anchored: index 0 is the latest message pinned to the bottom even as Markdown grows.
+                    reverseLayout = true,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .nestedScroll(messageScrollConnection),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 16.dp),
                 ) {
 
-                    itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
-                        val canRetry = index == messages.lastIndex &&
+                    itemsIndexed(messages.asReversed(), key = { _, message -> message.id }) { reversedIndex, message ->
+                        val canRetry = reversedIndex == 0 &&
                             message.isAssistant &&
                             message.status == "error"
                         MessageBubble(
                             message = message,
+                            isLatest = reversedIndex == 0,
                             isScrolling = isScrolling,
                             onRetry = if (canRetry) ({ viewModel.retryResponse(message.id) }) else null,
                             actionsEnabled = !isBusy,
@@ -475,7 +557,7 @@ fun ChatScreen(
                         onClick = {
                             followResponse = true
                             launchScope.launch {
-                                listState.scrollToItem(messages.lastIndex, Int.MAX_VALUE)
+                                listState.scrollToItem(0, 0)
                             }
                         },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
@@ -523,8 +605,8 @@ fun ChatScreen(
                 canOverrideImages = server != null && selectedModel != null,
                 onAllowImagesChange = viewModel::setAllowImages,
                 onAttachMenuDismiss = { showAttachMenu = false },
-                contextRing = {
-                    ContextRing(
+                contextChip = {
+                    ContextChip(
                         estimatedTokens = estimateContextTokens(
                             systemPrompt = server?.let { container.settings.systemPromptFor(it) }?.trim()?.ifBlank { null }
                                 ?: conversation?.systemPrompt,
@@ -597,6 +679,7 @@ fun ChatScreen(
             confirmButton = {
                 TextButton(enabled = !isBusy && (editText.isNotBlank() || target.attachments.isNotEmpty()),
                     onClick = {
+                        followResponse = true
                         viewModel.editAndResend(target.id, editText)
                         editTarget = null
                     }) { Text("Resend") }
@@ -611,6 +694,7 @@ fun ChatScreen(
             text = { Text("The reply and all later messages will be deleted and a new reply generated.") },
             confirmButton = {
                 TextButton(enabled = !isBusy, onClick = {
+                    followResponse = true
                     viewModel.resend(target)
                     resendTarget = null
                 }) { Text("Regenerate") }
@@ -699,27 +783,54 @@ fun ChatScreen(
 /* ==================================================================== */
 
 @Composable
-private fun ConnectionStatusButton(
-    status: ConnectionStatus,
-    onOpenServer: () -> Unit,
+private fun EmptyChatWelcome(
+    model: String?,
+    serverLabel: String,
+    modifier: Modifier = Modifier,
 ) {
-    // Healthy connections stay quiet; only checking/errors get a status dot.
-    if (status == ConnectionStatus.CONNECTED) return
-    val dotColor = if (status == ConnectionStatus.ERROR) MaterialTheme.colorScheme.error
-        else MaterialTheme.colorScheme.onSurfaceVariant
-    Box(
-        modifier = Modifier
-            .size(36.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onOpenServer)
-            .semantics { contentDescription = "Server connection status" },
-        contentAlignment = Alignment.Center,
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 32.dp, vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Surface(
             shape = CircleShape,
-            color = dotColor,
-            modifier = Modifier.size(12.dp),
-        ) {}
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.size(64.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.AutoMirrored.Outlined.Chat,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Start a conversation",
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = model?.let { "Ask $it anything" } ?: "Choose a model above to get started",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = serverLabel,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -802,18 +913,21 @@ private fun ModelPickerContent(
     }
 }
 
-@Composable
-private fun MenuItemRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
-        Spacer(Modifier.width(12.dp))
-        Text(label, style = MaterialTheme.typography.bodyLarge)
+/** Read-only tap detector (Initial pass, never consumes events) so native selectable TextViews still select/scroll. */
+private fun Modifier.tapObserver(onTap: () -> Unit): Modifier = pointerInput(onTap) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var moved = false
+        var upTime = down.uptimeMillis
+        var done = false
+        while (!done) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
+            upTime = change.uptimeMillis
+            if (!change.pressed) done = true
+        }
+        if (!moved && upTime - down.uptimeMillis < 500) onTap()
     }
 }
 
@@ -830,7 +944,7 @@ private fun estimateContextTokens(
 }
 
 @Composable
-private fun ContextRing(
+private fun ContextChip(
     estimatedTokens: Int,
     exactContextTokens: Int?,
     contextTokensEstimated: Boolean,
@@ -852,15 +966,17 @@ private fun ContextRing(
         percent >= 90 -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.primary
     }
-    val trackColor = MaterialTheme.colorScheme.outlineVariant
-    val label = percent?.let { "$it%" } ?: "—"
+    val trackColor = MaterialTheme.colorScheme.outline
+    val label = percent?.let { "$it%" } ?: "Context"
 
     Box {
-        Box(
-            contentAlignment = Alignment.Center,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
-                .size(32.dp)
-                .clip(CircleShape)
+                .height(30.dp)
+                .clip(RoundedCornerShape(15.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
                 .semantics(mergeDescendants = true) {
                     contentDescription = if (percent != null) {
                         "Context $percent percent used. Tap for details"
@@ -869,10 +985,11 @@ private fun ContextRing(
                 .clickable {
                     open = true
                     if (isGoServer) onRefreshGoUsage()
-                },
+                }
+                .padding(horizontal = 10.dp),
         ) {
-            Canvas(Modifier.size(28.dp)) {
-                val strokeWidth = 3.dp.toPx()
+            Canvas(Modifier.size(14.dp)) {
+                val strokeWidth = 2.5.dp.toPx()
                 val radius = (size.minDimension - strokeWidth) / 2
                 drawCircle(color = trackColor, radius = radius, style = Stroke(width = strokeWidth))
                 if (percent != null && percent > 0) {
@@ -889,9 +1006,7 @@ private fun ContextRing(
             }
             Text(
                 text = label,
-                fontSize = if (label.length >= 4) 7.sp else 8.sp,
-                lineHeight = 9.sp,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
                 softWrap = false,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -929,7 +1044,7 @@ private fun ContextRing(
                     } else {
                         if (contextLimitLoading) "Context limit loading…" else "Context limit unavailable"
                     },
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 val windows = goUsage?.let { usage ->
@@ -1011,6 +1126,7 @@ private fun ContextRing(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun InputBar(
     text: String,
@@ -1026,144 +1142,203 @@ private fun InputBar(
     canOverrideImages: Boolean,
     onAllowImagesChange: (Boolean) -> Unit,
     onAttachMenuDismiss: () -> Unit,
-    contextRing: @Composable () -> Unit,
+    contextChip: @Composable () -> Unit,
     onPickImage: () -> Unit,
     onTakePhoto: () -> Unit,
     onPickDocument: () -> Unit,
 ) {
-    Box(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
             .imePadding()
-            .padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box {
-                IconButton(onClick = onAttachClick) {
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+            androidx.compose.foundation.text.BasicTextField(
+                value = text,
+                onValueChange = onTextChange,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 32.dp)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                maxLines = 5,
+                cursorBrush = Brush.linearGradient(
+                    listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary),
+                    Offset.Zero,
+                    Offset.Infinite,
+                ),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = MaterialTheme.colorScheme.onSurface,
+                ),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default.copy(
+                    imeAction = ImeAction.Send,
+                ),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                    onSend = { if (canSend && !isStreaming) onSend() },
+                ),
+            ) { innerTextField ->
+                if (text.isEmpty()) {
+                    Text(
+                        "Message…",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
+                innerTextField()
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onAttachClick, modifier = Modifier.size(38.dp)) {
                     Icon(
                         Icons.Default.AttachFile,
                         contentDescription = "Attach",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(21.dp),
                     )
                 }
-                androidx.compose.material3.DropdownMenu(
-                    expanded = attachMenuExpanded,
-                    onDismissRequest = onAttachMenuDismiss,
-                ) {
-                    if (supportsImages == true) {
-                        MenuItemRow(Icons.Default.Image, "Choose image", onPickImage)
-                        MenuItemRow(Icons.Default.Add, "Take photo", onTakePhoto)
-                    } else {
-                        Text(
-                            if (supportsImages == false) "This model does not support images"
-                            else "Image support not confirmed",
-                            modifier = Modifier.widthIn(max = 260.dp).padding(12.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                Spacer(Modifier.width(4.dp))
+                contextChip()
+                Spacer(Modifier.weight(1f))
+                if (isStreaming) {
+                    Surface(
+                        onClick = onStop,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Default.Stop,
+                                contentDescription = "Stop",
+                                tint = MaterialTheme.colorScheme.onError,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
-                    if (canOverrideImages) {
-                        DropdownMenuItem(
-                            text = {
-                                Column {
-                                    Text("Allow images for this model")
-                                    Text("Use when you know this model supports vision.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.widthIn(max = 240.dp))
-                                }
-                            },
-                            trailingIcon = {
-                                androidx.compose.material3.Checkbox(
-                                    checked = allowImagesOverride, onCheckedChange = null,
-                                )
-                            },
-                            onClick = { onAllowImagesChange(!allowImagesOverride) },
-                        )
-                    }
-                    MenuItemRow(Icons.Default.Description, "Attach document", onPickDocument)
-                }
-            }
-            Spacer(Modifier.width(2.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(start = 14.dp, end = 6.dp),
-            ) {
-                androidx.compose.foundation.text.BasicTextField(
-                    value = text,
-                    onValueChange = onTextChange,
-                    modifier = Modifier.weight(1f),
-                    cursorBrush = Brush.linearGradient(
-                        listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary),
-                        androidx.compose.ui.geometry.Offset.Zero,
-                        androidx.compose.ui.geometry.Offset.Infinite,
-                    ),
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        color = MaterialTheme.colorScheme.onSurface,
-                    ),
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default.copy(
-                        imeAction = ImeAction.Send,
-                    ),
-                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(
-                        onSend = { if (canSend && !isStreaming) onSend() },
-                    ),
-                ) { innerTextField ->
-                    if (text.isEmpty()) {
-                        Text(
-                            "Message…",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                    }
-                    innerTextField()
-                }
-                contextRing()
-            }
-            Spacer(Modifier.width(14.dp))
-            if (isStreaming) {
-                Surface(
-                    onClick = onStop,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Default.Stop,
-                            contentDescription = "Stop",
-                            tint = MaterialTheme.colorScheme.onError,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-            } else {
-                val enabled = canSend
-                Surface(
-                    onClick = { if (enabled) onSend() },
-                    shape = CircleShape,
-                    color = if (enabled) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Send",
-                            tint = if (enabled) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp),
-                        )
+                } else {
+                    val enabled = canSend
+                    Surface(
+                        onClick = { if (enabled) onSend() },
+                        shape = CircleShape,
+                        color = if (enabled) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Send",
+                                tint = if (enabled) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (attachMenuExpanded) {
+        ModalBottomSheet(
+            onDismissRequest = onAttachMenuDismiss,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            val imageHint = when (supportsImages) {
+                true -> "Pick a photo from your device"
+                false -> "This model does not support images"
+                null -> "Image support not confirmed"
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, bottom = 32.dp),
+            ) {
+                Text(
+                    "Attach",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(start = 8.dp, bottom = 8.dp),
+                )
+                AttachSheetRow(
+                    icon = Icons.Outlined.Image,
+                    title = "Choose image",
+                    subtitle = imageHint,
+                    enabled = supportsImages == true,
+                    onClick = onPickImage,
+                )
+                AttachSheetRow(
+                    icon = Icons.Outlined.PhotoCamera,
+                    title = "Take photo",
+                    subtitle = if (supportsImages == true) "Capture a photo with the camera" else imageHint,
+                    enabled = supportsImages == true,
+                    onClick = onTakePhoto,
+                )
+                if (canOverrideImages) {
+                    AttachSheetRow(
+                        icon = Icons.Outlined.CheckCircle,
+                        title = "Allow images for this model",
+                        subtitle = "Use when you know this model supports vision",
+                        onClick = { onAllowImagesChange(!allowImagesOverride) },
+                        trailing = {
+                            Switch(checked = allowImagesOverride, onCheckedChange = null)
+                        },
+                    )
+                }
+                AttachSheetRow(
+                    icon = Icons.Outlined.Description,
+                    title = "Attach document",
+                    subtitle = "Extract text from PDF, text, or code files",
+                    onClick = onPickDocument,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachSheetRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant
+            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+            modifier = Modifier.size(22.dp),
+        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.6f),
+            )
+        }
+        trailing?.invoke()
     }
 }
 
@@ -1333,6 +1508,7 @@ private fun decodeStoredImage(base64: String?): ImageBitmap? {
 @Composable
 private fun MessageBubble(
     message: UiMessage,
+    isLatest: Boolean,
     isScrolling: Boolean,
     onRetry: (() -> Unit)?,
     actionsEnabled: Boolean,
@@ -1343,17 +1519,22 @@ private fun MessageBubble(
     expandThinking: Boolean = false,
 ) {
     val isUser = message.isUser
+    var actionsRevealed by remember { mutableStateOf(false) }
+    val maxBubbleWidth = minOf(420.dp, (LocalConfiguration.current.screenWidthDp * 0.78f).dp)
+    val tapRevealModifier = if (isLatest) Modifier else Modifier.tapObserver { actionsRevealed = !actionsRevealed }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
+            .padding(vertical = 4.dp),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
         // Attachments above the text.
         if (message.attachments.isNotEmpty()) {
             Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1429,14 +1610,14 @@ private fun MessageBubble(
                 // Assistant replies flow on the canvas like a document, without a bubble.
                 AssistantMarkdown(
                     message.content,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).then(tapRevealModifier),
                     isScrolling = isScrolling,
                 )
             } else {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
                     shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.widthIn(max = 330.dp),
+                    modifier = Modifier.widthIn(max = maxBubbleWidth).then(tapRevealModifier),
                 ) {
                     SelectionContainer {
                         Text(
@@ -1458,39 +1639,42 @@ private fun MessageBubble(
                 style = MaterialTheme.typography.labelLarge,
             )
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 6.dp),
-        ) {
-            if (message.isAssistant && message.content.isNotBlank()) {
-                var copied by remember { mutableStateOf(false) }
-                val clipboard = LocalClipboardManager.current
-                LaunchedEffect(copied) {
-                    if (copied) {
-                        delay(1500)
-                        copied = false
+        if (isLatest || actionsRevealed) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(horizontal = 6.dp),
+            ) {
+                if (message.isAssistant && message.content.isNotBlank()) {
+                    var copied by remember { mutableStateOf(false) }
+                    val clipboard = LocalClipboardManager.current
+                    LaunchedEffect(copied) {
+                        if (copied) {
+                            delay(1500)
+                            copied = false
+                        }
                     }
+                    BubbleActionIcon(
+                        icon = if (copied) Icons.Default.Check else Icons.Outlined.ContentCopy,
+                        desc = if (copied) "Copied" else "Copy message",
+                        enabled = true,
+                        onClick = {
+                            clipboard.setText(AnnotatedString(message.content))
+                            copied = true
+                        },
+                    )
+                }
+                if (onEdit != null) {
+                    BubbleActionIcon(Icons.Outlined.Edit, "Edit and resend", actionsEnabled, onEdit)
                 }
                 BubbleActionIcon(
-                    icon = if (copied) Icons.Default.Check else Icons.Outlined.ContentCopy,
-                    desc = if (copied) "Copied" else "Copy message",
+                    icon = Icons.Outlined.Refresh,
+                    desc = if (onRetry != null) "Retry reply" else "Regenerate reply",
                     enabled = actionsEnabled,
-                    onClick = {
-                        clipboard.setText(AnnotatedString(message.content))
-                        copied = true
-                    },
+                    onClick = { (onRetry ?: onResend)() },
                 )
+                BubbleActionIcon(Icons.Outlined.Delete, "Delete message", actionsEnabled, onDelete)
             }
-            if (onEdit != null) {
-                BubbleActionIcon(Icons.Outlined.Edit, "Edit and resend", actionsEnabled, onEdit)
-            }
-            BubbleActionIcon(
-                icon = Icons.Default.Refresh,
-                desc = if (onRetry != null) "Retry reply" else "Regenerate reply",
-                enabled = actionsEnabled,
-                onClick = { (onRetry ?: onResend)() },
-            )
-            BubbleActionIcon(Icons.Outlined.Delete, "Delete message", actionsEnabled, onDelete)
         }
     }
 }
@@ -1505,14 +1689,14 @@ private fun BubbleActionIcon(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(38.dp)
+            .size(34.dp)
             .clip(CircleShape)
             .clickable(enabled = enabled, onClick = onClick),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = desc,
-            modifier = Modifier.size(17.dp),
+            modifier = Modifier.size(16.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.4f),
         )
     }
@@ -1524,36 +1708,35 @@ private fun ThinkingBlock(text: String, active: Boolean, expandable: Boolean) {
     val expanded = override ?: expandable
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
-    val maxTextHeight = with(density) {
-        MaterialTheme.typography.bodySmall.lineHeight.toDp() * 6
-    }
-    val fadeHeight = 18.dp
-    val topFade = with(density) {
-        (scrollState.value / fadeHeight.toPx()).coerceIn(0f, 1f)
-    }
+    val maxTextHeight = with(density) { MaterialTheme.typography.bodySmall.lineHeight.toDp() * 6 }
+    val containerColor = MaterialTheme.colorScheme.surfaceContainerLow
     Surface(
-        color = Color.Transparent,
+        color = containerColor,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp),
+            .padding(horizontal = 16.dp, vertical = 2.dp),
     ) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable { override = !expanded }
+                    .semantics(mergeDescendants = true) {}
                     .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (active) {
-                    CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp)
                 }
                 Text(
                     if (active) "Thinking…" else "Thoughts",
                     modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Icon(
                     imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -1561,15 +1744,16 @@ private fun ThinkingBlock(text: String, active: Boolean, expandable: Boolean) {
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
+
             }
             if (!expanded) {
                 Spacer(Modifier.height(4.dp))
-                val latest = text.lineSequence()
-                    .map { it.trim() }
-                    .lastOrNull { it.isNotEmpty() }
-                    .orEmpty()
-                    .ifEmpty { text.trim() }
-                val preview = if (latest.length > 64) "…" + latest.takeLast(64) else latest
+                // Inspect only the tail so long thoughts don't rescan on every recomposition.
+                val preview = remember(text) {
+                    val tail = text.trimEnd().takeLast(64)
+                    val line = tail.substringAfterLast('\n').trim()
+                    if (line.length >= 64 || text.trimEnd().length > 64) "…${line.takeLast(64)}" else line
+                }
                 Text(
                     text = preview,
                     style = MaterialTheme.typography.bodySmall,
@@ -1579,43 +1763,40 @@ private fun ThinkingBlock(text: String, active: Boolean, expandable: Boolean) {
                 )
             } else {
                 Spacer(Modifier.height(6.dp))
+                val fadeHeight = 20.dp
+                val fadeHeightPx = with(density) { fadeHeight.toPx() }
+                val fadeBrush = remember(containerColor, fadeHeightPx) {
+                    Brush.verticalGradient(
+                        listOf(containerColor.copy(alpha = 0.92f), containerColor.copy(alpha = 0f)),
+                    )
+                }
                 Box(Modifier.fillMaxWidth()) {
+                    // Bounded inner scroll without SelectionContainer gesture interception.
                     Box(
                         Modifier
+                            .fillMaxWidth()
                             .heightIn(max = maxTextHeight)
+                            .clip(RoundedCornerShape(4.dp))
                             .verticalScroll(scrollState),
                     ) {
-                        SelectionContainer {
-                            Text(
-                                text = text,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    if (topFade > 0f) {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopCenter)
-                                .fillMaxWidth()
-                                .height(fadeHeight)
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            MaterialTheme.colorScheme.background.copy(alpha = 0.85f * topFade),
-                                            MaterialTheme.colorScheme.background.copy(alpha = 0f),
-                                        ),
-                                    ),
-                                ),
+                        Text(
+                            text = text,
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                }
-                LaunchedEffect(text, active, expanded) {
-                    if (active && expanded) {
-                        snapshotFlow { scrollState.maxValue }.collect { max ->
-                            scrollState.scrollTo(max)
-                        }
-                    }
+                    // graphicsLayer updates only layer alpha on scroll: no recomposition or Brush allocation.
+                    Spacer(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .height(fadeHeight)
+                            .graphicsLayer {
+                                alpha = (scrollState.value / fadeHeightPx).coerceIn(0f, 1f)
+                            }
+                            .background(fadeBrush),
+                    )
                 }
             }
         }
@@ -1744,16 +1925,19 @@ private fun ServerDialog(
                                 color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
                                     else MaterialTheme.colorScheme.surfaceVariant,
                             ) {
+                                val address = serverAddress(saved.host, saved.port)
                                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
                                     Text(
-                                        saved.name.ifBlank { serverAddress(saved.host, saved.port) },
+                                        saved.name.ifBlank { address },
                                         style = MaterialTheme.typography.titleSmall,
                                     )
-                                    Text(
-                                        serverAddress(saved.host, saved.port),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    if (saved.name.isNotBlank() && !saved.name.equals(address, ignoreCase = true)) {
+                                        Text(
+                                            address,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                     if (isSelected) {
                                         Text(
                                             "Current server",

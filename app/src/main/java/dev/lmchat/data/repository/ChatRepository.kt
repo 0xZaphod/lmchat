@@ -90,6 +90,9 @@ class ChatRepository(
 
     fun observeConversations(): Flow<List<ConversationEntity>> = conversations.observeAll()
 
+    fun observeConversationsWithPreview(): Flow<List<dev.lmchat.data.local.ConversationWithPreview>> =
+        conversations.observeAllWithPreview()
+
     fun observeConversation(id: String): Flow<ConversationEntity?> = conversations.observe(id)
 
     suspend fun createConversation(

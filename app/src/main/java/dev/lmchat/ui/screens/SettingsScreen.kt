@@ -18,12 +18,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
@@ -53,6 +57,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -113,7 +118,7 @@ fun SettingsScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ),
             )
         },
@@ -154,34 +159,43 @@ fun SettingsScreen(
                                         .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    val address = serverAddress(server.host, server.port)
+                                    val hasCustomName = server.name.isNotBlank() &&
+                                        !server.name.equals(address, ignoreCase = true)
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            text = server.name.ifBlank { serverAddress(server.host, server.port) },
+                                            text = server.name.ifBlank { address },
                                             style = MaterialTheme.typography.titleSmall,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        Text(
-                                            text = if (isDefault) {
-                                                "Default · ${serverAddress(server.host, server.port)}"
-                                            } else serverAddress(server.host, server.port),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (isDefault) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        val subtitle = when {
+                                            hasCustomName && isDefault -> "Default · $address"
+                                            hasCustomName -> address
+                                            isDefault -> "Default server"
+                                            else -> null
+                                        }
+                                        if (subtitle != null) {
+                                            Text(
+                                                text = subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (isDefault) MaterialTheme.colorScheme.primary
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                     IconButton(onClick = { editingServer = server }) {
                                         Icon(
-                                            Icons.Default.Edit,
+                                            Icons.Outlined.Edit,
                                             contentDescription = "Edit ${server.name}",
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                     IconButton(onClick = { confirmDelete = server }) {
                                         Icon(
-                                            Icons.Default.Delete,
+                                            Icons.Outlined.Delete,
                                             contentDescription = "Delete",
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -220,7 +234,14 @@ fun SettingsScreen(
                                     .clickable { scannerExpanded = !scannerExpanded }
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
+                                Icon(
+                                    Icons.Outlined.Wifi,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp),
+                                )
                                 Column(Modifier.weight(1f)) {
                                     Text("Find server on local network", style = MaterialTheme.typography.titleSmall)
                                     Text(
@@ -255,6 +276,7 @@ fun SettingsScreen(
                     Card {
                         Column {
                             SettingsToggleRow(
+                                icon = Icons.Outlined.Language,
                                 label = "Enable Web Access",
                                 subtitle = "Let models search and read web pages",
                                 checked = webSearch,
@@ -265,6 +287,7 @@ fun SettingsScreen(
                             )
                             HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                             SettingsToggleRow(
+                                icon = Icons.Outlined.Psychology,
                                 label = "Expand Thinking",
                                 subtitle = "Show full thoughts instead of a one-line preview",
                                 checked = showThinking,
@@ -284,7 +307,14 @@ fun SettingsScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            Icon(
+                                Icons.Outlined.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp),
+                            )
                             Text(
                                 "Version ${updates.installedVersion}",
                                 modifier = Modifier.weight(1f),
@@ -547,6 +577,7 @@ private fun EditServerDialog(
 
 @Composable
 private fun SettingsToggleRow(
+    icon: ImageVector,
     label: String,
     subtitle: String,
     checked: Boolean,
@@ -560,6 +591,12 @@ private fun SettingsToggleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp),
+        )
         Column(Modifier.weight(1f)) {
             Text(label, style = MaterialTheme.typography.bodyLarge)
             Text(
@@ -586,8 +623,8 @@ private fun SettingsToggleRow(
 private fun SectionHeader(text: String) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelLarge,
+        style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+        modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
     )
 }

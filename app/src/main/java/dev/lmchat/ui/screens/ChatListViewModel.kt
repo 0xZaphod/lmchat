@@ -4,8 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.lmchat.AppContainer
-import dev.lmchat.data.local.ConversationEntity
-import dev.lmchat.domain.ServerInfo
+import dev.lmchat.data.local.ConversationWithPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -14,7 +13,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 data class ChatListUiState(
-    val conversations: List<ConversationEntity> = emptyList(),
+    val conversations: List<ConversationWithPreview> = emptyList(),
     val defaultHost: String = "",
     val defaultPort: Int = 0,
     val connected: Boolean = false,
@@ -30,7 +29,7 @@ class ChatListViewModel(private val container: AppContainer) : ViewModel() {
 
     val uiState: StateFlow<ChatListUiState> =
         combine(
-            repo.observeConversations(),
+            repo.observeConversationsWithPreview(),
             defaultHost,
             defaultPort,
         ) { list, host, port ->

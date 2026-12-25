@@ -13,10 +13,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.lmchat.data.local.ConversationEntity
+import dev.lmchat.data.local.ConversationWithPreview
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -78,17 +81,23 @@ fun ChatListScreen(
             TopAppBar(
                 title = { Text("LMChat") },
                 actions = {
-                    IconButton(onClick = { viewModel.newChat(onOpenChat) }) {
-                        Icon(Icons.Default.Add, contentDescription = "New chat")
-                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Default.Settings, contentDescription = "Settings")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ),
             )
+        },
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = { viewModel.newChat(onOpenChat) },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "New chat")
+            }
         },
     ) { padding ->
         if (state.conversations.isEmpty()) {
@@ -97,7 +106,6 @@ fun ChatListScreen(
                     .padding(padding)
                     .fillMaxSize(),
                 connected = state.connected,
-                onNewChat = { viewModel.newChat(onOpenChat) },
                 onOpenSettings = onOpenSettings,
             )
         } else {
@@ -105,15 +113,18 @@ fun ChatListScreen(
                 modifier = Modifier
                     .padding(padding)
                     .fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
             ) {
-                items(state.conversations, key = { it.id }) { conv ->
+                itemsIndexed(state.conversations, key = { _, item -> item.conversation.id }) { index, item ->
                     ConversationRow(
-                        conversation = conv,
-                        onClick = { onOpenChat(conv.id) },
-                        onRename = { renameTarget = conv },
-                        onDelete = { deleteTarget = conv },
+                        item = item,
+                        onClick = { onOpenChat(item.conversation.id) },
+                        onRename = { renameTarget = item.conversation },
+                        onDelete = { deleteTarget = item.conversation },
                     )
+                    if (index < state.conversations.lastIndex) {
+                        HorizontalDivider(Modifier.padding(horizontal = 12.dp))
+                    }
                 }
             }
         }
@@ -170,11 +181,10 @@ fun ChatListScreen(
 private fun EmptyState(
     modifier: Modifier = Modifier,
     connected: Boolean,
-    onNewChat: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     Column(
-        modifier = modifier,
+        modifier = modifier.padding(horizontal = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -187,40 +197,44 @@ private fun EmptyState(
         Spacer(Modifier.height(16.dp))
         Text(
             if (connected) "No chats yet" else "Not connected yet",
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleLarge,
         )
         Spacer(Modifier.height(8.dp))
         Text(
             if (connected) {
-                "Start a conversation."
+                "Tap + to start a conversation."
             } else {
                 "Connect to your model server first, or scan the network to find it."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
-        Spacer(Modifier.height(24.dp))
         if (!connected) {
+            Spacer(Modifier.height(16.dp))
             TextButton(onClick = onOpenSettings) { Text("Find a server in Settings") }
         }
-        TextButton(onClick = onNewChat) { Text("New chat") }
     }
 }
 
 @Composable
 private fun ConversationRow(
-    conversation: ConversationEntity,
+    item: ConversationWithPreview,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val conversation = item.conversation
+    val preview = remember(item.lastMessage) {
+        item.lastMessage?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    }
     var menuOpen by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+            .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -230,9 +244,19 @@ private fun ConversationRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (preview.isNotEmpty()) {
+                Text(
+                    text = preview,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = conversation.model ?: "No model selected",
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -241,7 +265,7 @@ private fun ConversationRow(
         Spacer(Modifier.size(8.dp))
         Text(
             text = relativeTime(conversation.updatedAt),
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Box {

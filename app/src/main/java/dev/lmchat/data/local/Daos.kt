@@ -18,10 +18,22 @@ data class MessageWithAttachments(
     val attachments: List<AttachmentEntity>,
 )
 
+data class ConversationWithPreview(
+    @Embedded val conversation: ConversationEntity,
+    val lastMessage: String?,
+)
+
 @Dao
 interface ConversationDao {
     @Query("SELECT * FROM conversations ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<ConversationEntity>>
+
+    @Query(
+        "SELECT conversations.*, (SELECT content FROM messages WHERE messages.conversationId = conversations.id " +
+            "AND content != '' ORDER BY createdAt DESC, rowid DESC LIMIT 1) AS lastMessage " +
+            "FROM conversations ORDER BY updatedAt DESC",
+    )
+    fun observeAllWithPreview(): Flow<List<ConversationWithPreview>>
 
     @Query("SELECT * FROM conversations WHERE id = :id")
     fun observe(id: String): Flow<ConversationEntity?>

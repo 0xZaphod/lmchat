@@ -68,9 +68,9 @@ fun UpdateDialog(viewModel: UpdateViewModel) {
                 }
                 state.message?.let { Text(it) }
                 state.release?.notes?.takeIf { it.isNotBlank() }?.let { notes ->
-                    Text(
-                        notes,
-                        modifier = Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState()),
+                    dev.lmchat.ui.components.AssistantMarkdown(
+                        text = notes,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState()),
                     )
                 }
             }

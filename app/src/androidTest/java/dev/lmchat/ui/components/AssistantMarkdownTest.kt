@@ -10,6 +10,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.lmchat.ui.theme.LMChatTheme
@@ -88,8 +90,14 @@ class AssistantMarkdownTest {
         }
         compose.runOnIdle {
             view = findTextView(compose.activity.findViewById(android.R.id.content))
-            scrolling.value = true
         }
+        // Ensure the initial response has rendered before holding during scroll.
+        compose.waitUntil(5000) {
+            var ready = false
+            compose.runOnIdle { ready = view?.text?.toString() == "Initial response" }
+            ready
+        }
+        compose.runOnIdle { scrolling.value = true }
         compose.runOnIdle { text.value = "Newest **streamed** response" }
         Thread.sleep(250)
         compose.runOnIdle {
@@ -186,9 +194,10 @@ class AssistantMarkdownTest {
         compose.runOnIdle { text.value = "# Result\n\n**Hello**, `world`\n\n```kotlin\nval done = true" }
         compose.waitUntil(5000) {
             var complete = false
-            compose.runOnIdle { complete = view?.text?.contains("val done = true") == true }
+            compose.runOnIdle { complete = view?.text?.contains("Hello") == true }
             complete
         }
+        compose.onNodeWithText("val done = true").assertIsDisplayed()
         compose.runOnIdle {
             assertTrue(view!!.isTextSelectable)
             assertTrue(view!!.measuredWidth > 0)
@@ -196,8 +205,19 @@ class AssistantMarkdownTest {
             val rendered = view!!.text as Spanned
             assertTrue(rendered.hasSpan("HeadingSpan"))
             assertTrue(rendered.hasSpan("StrongEmphasisSpan"))
-            assertTrue(rendered.hasSpan("CodeBlockSpan"))
             assertFalse(rendered.toString().contains("**Hello**"))
         }
+    }
+
+    @Test
+    fun fencedCodeBlocksRenderUnwrappedWithHorizontalScroll() {
+        val code = "val aVeryLongVariableName = anotherVeryLongVariableName.withATransformation() + suffix"
+        compose.setContent {
+            LMChatTheme {
+                AssistantMarkdown("```kotlin\n$code\n```", Modifier.fillMaxWidth())
+            }
+        }
+        val node = compose.onNodeWithText(code).fetchSemanticsNode()
+        assertTrue(node.config.contains(androidx.compose.ui.semantics.SemanticsProperties.HorizontalScrollAxisRange))
     }
 }

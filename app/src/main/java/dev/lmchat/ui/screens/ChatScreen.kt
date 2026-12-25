@@ -1213,8 +1213,13 @@ private fun MessageBubble(
 private fun ThinkingBlock(text: String, active: Boolean) {
     var collapsed by rememberSaveable { mutableStateOf(false) }
     val scrollState = rememberScrollState()
-    val maxTextHeight = with(LocalDensity.current) {
+    val density = LocalDensity.current
+    val maxTextHeight = with(density) {
         MaterialTheme.typography.bodySmall.lineHeight.toDp() * 6
+    }
+    val fadeHeight = 18.dp
+    val topFade = with(density) {
+        (scrollState.value / fadeHeight.toPx()).coerceIn(0f, 1f)
     }
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -1265,16 +1270,16 @@ private fun ThinkingBlock(text: String, active: Boolean) {
                             )
                         }
                     }
-                    if (scrollState.maxValue > 0) {
+                    if (topFade > 0f) {
                         Box(
                             Modifier
                                 .align(Alignment.TopCenter)
                                 .fillMaxWidth()
-                                .height(18.dp)
+                                .height(fadeHeight)
                                 .background(
                                     Brush.verticalGradient(
                                         listOf(
-                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.85f * topFade),
                                             MaterialTheme.colorScheme.surface.copy(alpha = 0f),
                                         ),
                                     ),

@@ -18,6 +18,9 @@ In Settings, scan for a server or enter its address, then choose a model and sta
 - **Documents** — attach PDF, TXT, MD, CSV, JSON, XML, HTML, or source files; text is extracted and inlined into the prompt (8 MiB per file, at most 200 PDF pages, extracted text capped at 120,000 characters)
 - **Network scanner** — finds compatible LLM servers on your local network, with common port shortcuts
 - **Multiple chats** — conversation history persisted locally (Room), rename & delete
+- **OpenCode Go & Zen** — connect to OpenCode's hosted inference endpoints with your API key
+- **Web access** — optional setting lets models search DuckDuckGo and read fetched pages (requires tool calling)
+- **Visible thinking** — reasoning models' thoughts stream in a scrollable, collapsible block; control it with **Expand Thinking** in Settings
 - **Saved servers** — keep a list of servers, switch per chat or set a default; each chat remembers its server address and port, while API keys and saved server settings are shared
 - **Model picker** — choose from the server’s available models for each conversation
 
@@ -57,7 +60,7 @@ For release builds and signing, see [Contributing](CONTRIBUTING.md#release-build
 
 ## Servers and model capabilities
 
-LMChat supports LM Studio, Ollama, llama.cpp, vLLM, LocalAI, and other LLM servers exposing `/v1/models` and streaming `/v1/chat/completions`. Choose **Auto-detect** or the matching server type in Settings.
+LMChat supports LM Studio, Ollama, llama.cpp, vLLM, LocalAI, and other LLM servers exposing `/v1/models` and streaming `/v1/chat/completions`. It also supports OpenCode Go and OpenCode Zen with your OpenCode API key. Choose the matching server type in Settings.
 
 Enter a host/IP and port, or a full base URL such as `https://models.example.com`. Full URLs supply their own scheme and port; omit API paths such as `/v1/chat/completions`. The server must be reachable from your phone. If it requires an API key, enter it in Settings or the chat’s server dialog.
 

@@ -157,6 +157,34 @@ class MessageActionsTest {
         }
     }
 
+
+    @Test fun sendingFromHistoryScrollsToNewMessagesAndPausesFollowing() = withChat { chat, _ ->
+        insert(chat, "user", "Earlier prompt", 1)
+        insert(chat, "assistant", "Earlier reply", 2)
+        runBlocking {
+            container.chatRepository.renameConversation(chat, "History chat")
+            repeat(12) { i ->
+                container.database.messageDao().insert(
+                    MessageEntity(UUID.randomUUID().toString(), chat, "user", "History prompt $i " + "filler ".repeat(20), 10L + i * 2),
+                )
+                container.database.messageDao().insert(
+                    MessageEntity(UUID.randomUUID().toString(), chat, "assistant", "History reply $i " + "filler ".repeat(20), 11L + i * 2),
+                )
+            }
+        }
+        val vm = showChat(chat)
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(8)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Jump to latest message").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextReplacement("Fresh prompt")
+        compose.onNodeWithContentDescription("Send").performClick()
+        compose.waitUntil(10000) { vm.messages.value.lastOrNull()?.content == "Replacement reply" && !vm.isBusy.value }
+        compose.waitForIdle()
+        val fresh = compose.onNodeWithText("Fresh prompt").fetchSemanticsNode().boundsInRoot
+        val viewport = compose.onNode(hasScrollToIndexAction()).fetchSemanticsNode().boundsInRoot
+        assertTrue("Fresh prompt $fresh should be in viewport $viewport", fresh.top >= viewport.top && fresh.bottom <= viewport.bottom)
+    }
+
     @Test fun messageIconsEditRegenerateAndDelete() = withChat { chat, requests ->
         val user = insert(chat, "user", "Original prompt", 1)
         insert(chat, "assistant", "Old reply", 2)

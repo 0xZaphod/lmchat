@@ -4,9 +4,14 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.Manifest
+import android.text.format.DateUtils
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.net.Uri
 import android.media.ExifInterface
 import android.util.Base64
 import androidx.compose.animation.core.RepeatMode
@@ -19,9 +24,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Canvas
@@ -34,6 +40,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,6 +49,8 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -59,6 +69,9 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ExpandLess
@@ -70,6 +83,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Close
@@ -83,6 +97,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -111,9 +126,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -136,7 +154,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
@@ -168,6 +188,14 @@ import dev.lmchat.domain.serverAddress
 import dev.lmchat.domain.serverPort
 import dev.lmchat.domain.ServerType
 import dev.lmchat.domain.UiMessage
+import dev.lmchat.domain.chatMarkdown
+import dev.lmchat.domain.exportFileName
+import dev.lmchat.domain.ChatSearchField
+import dev.lmchat.domain.ChatSearchHit
+import dev.lmchat.domain.chatSearchHitExcerpt
+import dev.lmchat.domain.searchChatHits
+import dev.lmchat.domain.searchChatMessages
+import dev.lmchat.ui.components.highlightAnnotated
 import dev.lmchat.ui.theme.LMConnectionOk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -188,6 +216,8 @@ fun ChatScreen(
     conversationId: String,
     onBack: () -> Unit,
     onOpenScanner: () -> Unit,
+    initialSearchQuery: String? = null,
+    initialMessageId: String? = null,
 ) {
     val context = LocalContext.current
     val container = (context.applicationContext as LMChatApplication).container
@@ -216,8 +246,8 @@ fun ChatScreen(
     val goUsage by viewModel.goUsage.collectAsState()
     val server by viewModel.server.collectAsState()
     val connection by viewModel.connection.collectAsState()
-
-    BackHandler { viewModel.exitChat(onBack) }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
 
     var editTarget by remember { mutableStateOf<UiMessage?>(null) }
     var editText by remember { mutableStateOf("") }
@@ -230,13 +260,114 @@ fun ChatScreen(
     var renameText by remember { mutableStateOf("") }
     var showModelPicker by remember { mutableStateOf(false) }
     var optionsMenuOpen by remember { mutableStateOf(false) }
+    var searchOpen by rememberSaveable(conversationId) {
+        mutableStateOf(!initialSearchQuery.isNullOrBlank() && initialMessageId.isNullOrBlank())
+    }
+    var searchQuery by rememberSaveable(conversationId) {
+        mutableStateOf(initialSearchQuery.orEmpty())
+    }
+    var searchFilter by rememberSaveable(conversationId) { mutableStateOf(SearchFilter.ALL) }
+    var conversationHighlightQuery by rememberSaveable(conversationId) {
+        mutableStateOf(initialSearchQuery?.trim()?.takeIf { initialMessageId != null })
+    }
+    var conversationHighlightMessageId by rememberSaveable(conversationId) {
+        mutableStateOf(initialMessageId)
+    }
+    var pendingJumpMessageId by rememberSaveable(conversationId) { mutableStateOf(initialMessageId) }
+    val searchActive = searchOpen && searchQuery.isNotBlank()
+    val allSearchHits = remember(messages, searchActive, searchQuery) {
+        if (searchActive) searchChatHits(messages, searchQuery) else emptyList()
+    }
+    val searchHits = remember(allSearchHits, searchFilter) {
+        allSearchHits.filter { hitMatchesFilter(it, searchFilter) }
+    }
+    val searchGroups = remember(searchHits) {
+        val grouped = LinkedHashMap<String, MutableList<ChatSearchHit>>()
+        searchHits.forEach { hit -> grouped.getOrPut(hit.message.id) { mutableListOf() }.add(hit) }
+        grouped.values.map { SearchResultGroup(it.first().message, it) }
+    }
+    val displayedMessages = remember(messages, searchActive, searchQuery) {
+        if (searchActive) searchChatMessages(messages, searchQuery) else messages
+    }
+    val latestMessageId = messages.lastOrNull()?.id
+    var currentMatchIndex by rememberSaveable(conversationId) { mutableStateOf(0) }
+    var lastSearchKey by rememberSaveable(conversationId) { mutableStateOf(searchQuery to searchFilter) }
+    val activeHit = if (searchActive && searchHits.isNotEmpty()) {
+        searchHits[currentMatchIndex.coerceIn(0, searchHits.lastIndex)]
+    } else null
+    LaunchedEffect(searchQuery, searchFilter) {
+        val key = searchQuery to searchFilter
+        if (key != lastSearchKey) {
+            lastSearchKey = key
+            currentMatchIndex = 0
+        }
+    }
+    val searchFocusRequester = remember(conversationId) { FocusRequester() }
+    var searchAutoFocus by remember(conversationId) { mutableStateOf(false) }
+    fun closeSearch() {
+        searchOpen = false
+        searchQuery = ""
+        searchFilter = SearchFilter.ALL
+        searchAutoFocus = false
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
+    fun exitSearchToMessage(messageId: String, query: String) {
+        closeSearch()
+        conversationHighlightQuery = query.trim().takeIf { it.isNotEmpty() }
+        conversationHighlightMessageId = messageId
+        pendingJumpMessageId = messageId
+    }
+    BackHandler { if (searchOpen) closeSearch() else viewModel.exitChat(onBack) }
+    LaunchedEffect(searchOpen, searchAutoFocus) {
+        if (searchOpen && searchAutoFocus) {
+            searchAutoFocus = false
+            searchFocusRequester.requestFocus()
+        }
+    }
     var showAttachMenu by remember { mutableStateOf(false) }
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val focusManager = LocalFocusManager.current
 
-    val listState = remember(conversationId) { LazyListState() }
-    val showJumpToBottom by remember { derivedStateOf { listState.canScrollBackward } }
+    val listState = rememberLazyListState()
+    val searchListState = rememberLazyListState()
+    val showJumpToBottom by remember(listState, conversationId) {
+        derivedStateOf { listState.canScrollForward }
+    }
     val launchScope = rememberCoroutineScope()
+    fun navigateMatch(step: Int) {
+        if (!searchActive || searchHits.isEmpty()) return
+        val count = searchHits.size
+        val current = currentMatchIndex.coerceIn(0, count - 1)
+        val next = ((current + step) % count + count) % count
+        currentMatchIndex = next
+        val groupIndex = searchGroups.indexOfFirst { it.message.id == searchHits[next].message.id }
+        if (groupIndex >= 0) {
+            launchScope.launch {
+                searchListState.animateScrollToItem(groupIndex)
+            }
+        }
+    }
+    suspend fun scrollToLatestNow() {
+        val lastIndex = messages.lastIndex
+        if (lastIndex < 0) return
+        snapshotFlow { listState.layoutInfo }
+            .first { it.totalItemsCount >= messages.size && it.visibleItemsInfo.isNotEmpty() }
+        listState.scrollToItem(lastIndex)
+        withFrameNanos { }
+        repeat(4) {
+            listState.scrollBy(1_000_000f)
+            withFrameNanos { }
+            if (!listState.canScrollForward) return
+        }
+    }
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    val selectedGroupIndex = activeHit?.let { hit ->
+        searchGroups.indexOfFirst { it.message.id == hit.message.id }
+    } ?: -1
+    LaunchedEffect(searchActive, searchGroups.size, selectedGroupIndex, imeBottom) {
+        if (searchActive && selectedGroupIndex >= 0) {
+            searchListState.animateScrollToItem(selectedGroupIndex)
+        }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(notice) {
@@ -346,18 +477,18 @@ fun ChatScreen(
         )
     }
 
-    var followResponse by remember(conversationId) { mutableStateOf(true) }
+    var followResponse by remember(conversationId) { mutableStateOf(false) }
+    var manualScroll by remember(conversationId) { mutableStateOf(false) }
     var userDragging by remember(conversationId) { mutableStateOf(false) }
+    var pendingScrollToLatest by remember(conversationId) { mutableStateOf(false) }
+    var scrollBaseline by remember(conversationId) { mutableStateOf<ScrollBaseline?>(null) }
+    var initialPositioned by rememberSaveable(conversationId) { mutableStateOf(false) }
     val isDragged by listState.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(listState, isDragged) {
         if (isDragged) followResponse = false
     }
-    // Hold streaming Markdown steady whenever the reader has scrolled away, so live growth
-    // cannot slide the visible text. Programmatic auto-follow keeps following normally.
     val isScrolling by remember(listState, conversationId) {
-        derivedStateOf {
-            isDragged || userDragging || !followResponse
-        }
+        derivedStateOf { isDragged || userDragging || listState.isScrollInProgress }
     }
     var initialReady by rememberSaveable(conversationId) { mutableStateOf(false) }
     val prewarmContentColor = MaterialTheme.colorScheme.onSurface.toArgb()
@@ -379,32 +510,57 @@ fun ChatScreen(
         initialReady = true
     }
 
+    LaunchedEffect(initialReady, conversationId, messages.isNotEmpty(), pendingJumpMessageId, searchOpen) {
+        if (!initialReady || messages.isEmpty() || searchOpen) return@LaunchedEffect
+        val jumpId = pendingJumpMessageId
+        if (jumpId != null) {
+            val target = messages.indexOfFirst { it.id == jumpId }
+            if (target >= 0) {
+                snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it >= messages.size }
+                followResponse = false
+                manualScroll = false
+                listState.scrollToItem(target)
+                pendingJumpMessageId = null
+                initialPositioned = true
+            }
+        } else if (!initialPositioned && initialMessageId == null) {
+            initialPositioned = true
+            scrollToLatestNow()
+        }
+    }
+
     val messageScrollConnection = remember(listState, conversationId) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y > 0f) {
-                    followResponse = false
+                if (source == NestedScrollSource.UserInput) {
+                    if (available.y > 0f) {
+                        followResponse = false
+                        manualScroll = false
+                    } else if (available.y < 0f) {
+                        manualScroll = true
+                    }
                 }
                 return Offset.Zero
             }
         }
     }
-    LaunchedEffect(listState, conversationId) {
+    LaunchedEffect(listState, conversationId, searchActive) {
         var lastLatestId: String? = null
         var lastLatestHeight: Int? = null
         var lastItemCount = -1
         snapshotFlow {
             val info = listState.layoutInfo
+            val lastIndex = messages.lastIndex
             FollowSnapshot(
                 latestId = messages.lastOrNull()?.id,
-                latestHeight = info.visibleItemsInfo.firstOrNull { it.index == 0 }?.size,
+                latestHeight = info.visibleItemsInfo.firstOrNull { it.index == lastIndex }?.size,
                 itemCount = info.totalItemsCount,
                 scrolling = listState.isScrollInProgress,
-                canScrollBackward = listState.canScrollBackward,
-                index = listState.firstVisibleItemIndex,
-                offset = listState.firstVisibleItemScrollOffset,
+                atBottom = !listState.canScrollForward,
+                searching = searchActive,
             )
         }.collect { snap ->
+            if (snap.searching) return@collect
             val contentChanged = snap.latestId != lastLatestId ||
                 snap.itemCount != lastItemCount ||
                 (snap.latestHeight != null && lastLatestHeight != null && snap.latestHeight != lastLatestHeight)
@@ -412,23 +568,54 @@ fun ChatScreen(
             lastItemCount = snap.itemCount
             if (snap.latestHeight != null) lastLatestHeight = snap.latestHeight
             if (!followResponse) {
-                // reverseLayout: canScrollBackward == can scroll toward index 0 (latest message at bottom).
-                if (!snap.scrolling && !snap.canScrollBackward) followResponse = true
+                if (!snap.scrolling && manualScroll && snap.atBottom) {
+                    followResponse = true
+                    manualScroll = false
+                }
                 return@collect
             }
             if (contentChanged) {
                 delay(16)
-                if (followResponse && !listState.isScrollInProgress && listState.canScrollBackward) {
-                    listState.scrollToItem(0, 0)
+                if (followResponse && !listState.isScrollInProgress) {
+                    listState.scrollBy(1_000_000f)
                 }
             } else if (
-                !snap.scrolling && snap.canScrollBackward &&
-                (snap.index != 0 || snap.offset != 0) &&
+                !snap.scrolling && !snap.atBottom &&
                 !isDragged && !userDragging
             ) {
-                // Viewport moved away without new content (accessibility, keyboard, or programmatic scroll).
                 followResponse = false
+                manualScroll = false
             }
+        }
+    }
+
+    fun scrollToLatest() {
+        if (searchOpen) closeSearch()
+        conversationHighlightQuery = null
+        conversationHighlightMessageId = null
+        val latest = messages.lastOrNull()
+        scrollBaseline = ScrollBaseline(latest?.id, messages.size, latest?.status)
+        pendingScrollToLatest = true
+    }
+
+    LaunchedEffect(
+        pendingScrollToLatest,
+        conversationId,
+        messages.size,
+        messages.lastOrNull()?.id,
+        messages.lastOrNull()?.status,
+    ) {
+        if (!pendingScrollToLatest) return@LaunchedEffect
+        val latest = messages.lastOrNull() ?: return@LaunchedEffect
+        val baseline = scrollBaseline ?: return@LaunchedEffect
+        val changed = messages.size != baseline.count ||
+            latest.id != baseline.id ||
+            latest.status != baseline.status
+        if (changed && latest.role == "assistant") {
+            delay(16)
+            scrollToLatestNow()
+            pendingScrollToLatest = false
+            scrollBaseline = null
         }
     }
 
@@ -439,7 +626,7 @@ fun ChatScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            if (!searchOpen) TopAppBar(
                 expandedHeight = 84.dp,
                 title = {
                     Column {
@@ -515,6 +702,16 @@ fun ChatScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = {
+                        if (searchOpen) closeSearch() else {
+                            conversationHighlightQuery = null
+                            conversationHighlightMessageId = null
+                            searchOpen = true
+                            searchAutoFocus = true
+                        }
+                    }) {
+                        Icon(Icons.Default.Search, contentDescription = "Search in chat")
+                    }
                     Box {
                         IconButton(onClick = { optionsMenuOpen = true }) {
                             Icon(Icons.Default.MoreVert, contentDescription = "Chat options")
@@ -539,6 +736,46 @@ fun ChatScreen(
                                 },
                             )
                             DropdownMenuItem(
+                                text = { Text("Export as Markdown") },
+                                onClick = {
+                                    optionsMenuOpen = false
+                                    val exportTitle = conversation?.title.orEmpty().ifBlank { "Chat" }
+                                    val exportPrompt = server
+                                        ?.let { container.settings.systemPromptFor(it) }
+                                        ?.trim()
+                                        ?.ifBlank { null }
+                                        ?: conversation?.systemPrompt
+                                    val markdown = chatMarkdown(
+                                        title = exportTitle,
+                                        systemPrompt = exportPrompt,
+                                        messages = messages,
+                                    )
+                                    launchScope.launch {
+                                        try {
+                                            val file = withContext(Dispatchers.IO) {
+                                                val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                                                File(dir, exportFileName(exportTitle)).apply { writeText(markdown) }
+                                            }
+                                            val uri = FileProvider.getUriForFile(
+                                                context,
+                                                "${context.packageName}.fileprovider",
+                                                file,
+                                            )
+                                            val share = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/markdown"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                putExtra(Intent.EXTRA_SUBJECT, exportTitle)
+                                                clipData = ClipData.newRawUri(exportTitle, uri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(share, "Export chat"))
+                                        } catch (_: Exception) {
+                                            viewModel.notice("Couldn't export chat.")
+                                        }
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Delete chat", color = MaterialTheme.colorScheme.error) },
                                 onClick = {
                                     optionsMenuOpen = false
@@ -559,10 +796,100 @@ fun ChatScreen(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .consumeWindowInsets(padding),
+                .consumeWindowInsets(padding)
+                .then(
+                    if (searchOpen) {
+                        Modifier.statusBarsPadding().navigationBarsPadding().imePadding()
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
+            if (searchOpen) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { closeSearch() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search")
+                        }
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(searchFocusRequester)
+                                .semantics { contentDescription = "Search query" },
+                            placeholder = { Text("Search in chat") },
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                imeAction = ImeAction.Search,
+                            ),
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                                onSearch = {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                },
+                            ),
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                        )
+                        IconButton(
+                            onClick = { navigateMatch(-1) },
+                            enabled = searchHits.isNotEmpty(),
+                        ) {
+                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Previous match")
+                        }
+                        IconButton(
+                            onClick = { navigateMatch(1) },
+                            enabled = searchHits.isNotEmpty(),
+                        ) {
+                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Next match")
+                        }
+                    }
+                    val summary = when {
+                        searchQuery.isBlank() -> "Search this chat"
+                        searchHits.isEmpty() -> "No matches"
+                        selectedGroupIndex >= 0 -> {
+                            val suffix = if (searchHits.size == 1) "match" else "matches"
+                            "Message ${selectedGroupIndex + 1} of ${searchGroups.size} · ${searchHits.size} $suffix"
+                        }
+                        else -> "Search this chat"
+                    }
+                    Text(
+                        text = summary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SearchFilter.entries.forEach { filter ->
+                            FilterChip(
+                                selected = searchFilter == filter,
+                                onClick = { searchFilter = filter },
+                                label = { Text(filter.label, style = MaterialTheme.typography.labelSmall) },
+                            )
+                        }
+                    }
+                }
+            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (initialReady && messages.isEmpty()) {
+                if (initialReady && messages.isEmpty() && !searchOpen) {
                     EmptyChatWelcome(
                         model = selectedModel,
                         serverLabel = serverDisplayLabel,
@@ -570,68 +897,134 @@ fun ChatScreen(
                     )
                 }
                 if (!initialReady) return@Box
-                LazyColumn(
-                    state = listState,
-                    // Bottom-anchored: index 0 is the latest message pinned to the bottom even as Markdown grows.
-                    reverseLayout = true,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .nestedScroll(messageScrollConnection)
-                        .pointerInput(listState, conversationId) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                var dragging = false
-                                try {
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        val delta = change.position - down.position
-                                        if (!dragging &&
-                                            abs(delta.y) > viewConfiguration.touchSlop &&
-                                            abs(delta.y) > abs(delta.x)
-                                        ) {
-                                            dragging = true
-                                            followResponse = false
-                                            userDragging = true
-                                        }
-                                        if (!change.pressed) break
-                                    }
-                                } finally {
-                                    if (dragging) userDragging = false
+                if (searchOpen) {
+                    when {
+                        searchQuery.isBlank() -> Box(
+                            Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Type to search this chat",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        searchHits.isEmpty() -> Box(
+                            Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "No messages match \"${searchQuery.trim()}\"",
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        else -> LazyColumn(
+                            state = searchListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            itemsIndexed(
+                                searchGroups,
+                                key = { _, group -> group.message.id },
+                            ) { index, group ->
+                                val representative = if (index == selectedGroupIndex) {
+                                    activeHit ?: group.hits.first()
+                                } else {
+                                    group.hits.first()
                                 }
+                                SearchGroupCard(
+                                    group = group,
+                                    representative = representative,
+                                    query = searchQuery,
+                                    active = index == selectedGroupIndex,
+                                    onClick = {
+                                        exitSearchToMessage(group.message.id, searchQuery)
+                                    },
+                                )
                             }
-                        },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 16.dp),
-                ) {
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(messageScrollConnection)
+                            .pointerInput(listState, conversationId) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    var dragging = false
+                                    try {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            val delta = change.position - down.position
+                                            if (!dragging &&
+                                                abs(delta.y) > viewConfiguration.touchSlop &&
+                                                abs(delta.y) > abs(delta.x)
+                                            ) {
+                                                dragging = true
+                                                if (delta.y > 0f) {
+                                                    followResponse = false
+                                                    manualScroll = false
+                                                } else if (delta.y < 0f) {
+                                                    manualScroll = true
+                                                }
+                                                userDragging = true
+                                            }
+                                            if (!change.pressed) break
+                                        }
+                                    } finally {
+                                        if (dragging) userDragging = false
+                                    }
+                                }
+                            },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 16.dp),
+                    ) {
 
-                    itemsIndexed(messages.asReversed(), key = { _, message -> message.id }) { reversedIndex, message ->
-                        val canRetry = reversedIndex == 0 &&
-                            message.isAssistant &&
-                            message.status == "error"
-                        MessageBubble(
-                            message = message,
-                            isLatest = reversedIndex == 0,
-                            isScrolling = isScrolling,
-                            onRetry = if (canRetry) ({ viewModel.retryResponse(message.id) }) else null,
-                            actionsEnabled = !isBusy,
-                            onResend = { resendTarget = message },
-                            onEdit = if (message.isUser) ({
-                                editTarget = message
-                                editText = message.content
-                            }) else null,
-                            onDelete = { deleteTarget = message },
-                            toolStatus = if (message.status == "streaming") toolStatus else null,
-                            expandThinking = showThinking,
-                        )
+                        itemsIndexed(displayedMessages, key = { _, message -> message.id }) { _, message ->
+                            val isLatestMessage = message.id == latestMessageId
+                            val canRetry = isLatestMessage &&
+                                message.isAssistant &&
+                                message.status == "error"
+                            Column {
+                                MessageBubble(
+                                    message = message,
+                                    isLatest = isLatestMessage,
+                                    isScrolling = isScrolling,
+                                    highlightQuery = if (message.id == conversationHighlightMessageId) {
+                                        conversationHighlightQuery
+                                    } else null,
+                                    activeHit = null,
+                                    onRetry = if (canRetry) ({
+                                        scrollToLatest()
+                                        viewModel.retryResponse(message.id)
+                                    }) else null,
+                                    actionsEnabled = !isBusy,
+                                    onResend = { resendTarget = message },
+                                    onEdit = if (message.isUser) ({
+                                        editTarget = message
+                                        editText = message.content
+                                    }) else null,
+                                    onDelete = { deleteTarget = message },
+                                    toolStatus = if (message.status == "streaming") toolStatus else null,
+                                    expandThinking = showThinking,
+                                )
+                            }
+                        }
                     }
                 }
 
-                if (showJumpToBottom) {
+                if (initialPositioned && showJumpToBottom && !searchActive) {
                     SmallFloatingActionButton(
                         onClick = {
                             followResponse = true
+                            manualScroll = false
                             launchScope.launch {
-                                listState.scrollToItem(0, 0)
+                                scrollToLatestNow()
                             }
                         },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
@@ -644,6 +1037,7 @@ fun ChatScreen(
                 }
             }
 
+            if (!searchOpen) {
             // Pending attachments preview
             if (pending.isNotEmpty()) {
                 PendingAttachmentsRow(
@@ -660,7 +1054,8 @@ fun ChatScreen(
                 canSend = !isBusy && (text.isNotBlank() || pending.isNotEmpty()),
                 onSend = {
                     if (!isStreaming && viewModel.send(text)) {
-                        followResponse = true
+                        if (searchOpen) closeSearch()
+                        scrollToLatest()
                         text = ""
                     }
                 },
@@ -711,6 +1106,7 @@ fun ChatScreen(
                     launchPickerAfterKeyboardCloses(::pickDocument)
                 },
             )
+            }
         }
     }
 
@@ -753,7 +1149,7 @@ fun ChatScreen(
             confirmButton = {
                 TextButton(enabled = !isBusy && (editText.isNotBlank() || target.attachments.isNotEmpty()),
                     onClick = {
-                        followResponse = true
+                        scrollToLatest()
                         viewModel.editAndResend(target.id, editText)
                         editTarget = null
                     }) { Text("Resend") }
@@ -768,7 +1164,7 @@ fun ChatScreen(
             text = { Text("The reply and all later messages will be deleted and a new reply generated.") },
             confirmButton = {
                 TextButton(enabled = !isBusy, onClick = {
-                    followResponse = true
+                    scrollToLatest()
                     viewModel.resend(target)
                     resendTarget = null
                 }) { Text("Regenerate") }
@@ -1005,14 +1401,15 @@ private fun Modifier.tapObserver(onTap: () -> Unit): Modifier = pointerInput(onT
     }
 }
 
+private data class ScrollBaseline(val id: String?, val count: Int, val status: String?)
+
 private data class FollowSnapshot(
     val latestId: String?,
     val latestHeight: Int?,
     val itemCount: Int,
     val scrolling: Boolean,
-    val canScrollBackward: Boolean,
-    val index: Int,
-    val offset: Int,
+    val atBottom: Boolean,
+    val searching: Boolean,
 )
 
 private fun estimateContextTokens(
@@ -1589,11 +1986,140 @@ private fun decodeStoredImage(base64: String?): ImageBitmap? {
 
 /* ---------------- Message bubble ---------------- */
 
+private enum class SearchFilter(val label: String) {
+    ALL("All"),
+    YOU("You"),
+    ASSISTANT("Assistant"),
+    FILES("Files"),
+    TOOLS("Tools"),
+}
+
+private data class SearchResultGroup(
+    val message: UiMessage,
+    val hits: List<ChatSearchHit>,
+)
+
+private fun hitMatchesFilter(hit: ChatSearchHit, filter: SearchFilter): Boolean = when (filter) {
+    SearchFilter.ALL -> true
+    SearchFilter.YOU -> hit.message.isUser
+    SearchFilter.ASSISTANT -> hit.message.isAssistant
+    SearchFilter.FILES -> hit.field == ChatSearchField.ATTACHMENT_NAME ||
+        hit.field == ChatSearchField.ATTACHMENT_TEXT
+    SearchFilter.TOOLS -> hit.field == ChatSearchField.TRACE_TEXT ||
+        hit.field == ChatSearchField.TRACE_TOOL
+}
+
+private fun relativeTimeLabel(millis: Long): String =
+    DateUtils.getRelativeTimeSpanString(
+        millis,
+        System.currentTimeMillis(),
+        DateUtils.MINUTE_IN_MILLIS,
+        DateUtils.FORMAT_ABBREV_RELATIVE,
+    ).toString()
+
+@Composable
+private fun SearchGroupCard(
+    group: SearchResultGroup,
+    representative: ChatSearchHit,
+    query: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val baseHighlight = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+    val activeHighlight = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f)
+    val excerpt = chatSearchHitExcerpt(representative, query)
+    val snippet = excerpt.text
+    val borderColor = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    val sourceLabel = when (representative.field) {
+        ChatSearchField.ATTACHMENT_NAME, ChatSearchField.ATTACHMENT_TEXT -> "File"
+        ChatSearchField.TRACE_TEXT, ChatSearchField.TRACE_TOOL -> "Tool"
+        ChatSearchField.CONTENT -> "Message"
+    }
+    val roleIcon = if (group.message.isUser) Icons.Outlined.Person else Icons.AutoMirrored.Outlined.Chat
+    val roleLabel = if (group.message.isUser) "You" else "Assistant"
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(if (active) 2.dp else 1.dp, borderColor),
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(
+                    imageVector = roleIcon,
+                    contentDescription = null,
+                    tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = roleLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = relativeTimeLabel(group.message.createdAt),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (active) MaterialTheme.colorScheme.tertiaryContainer
+                    else MaterialTheme.colorScheme.secondaryContainer,
+                ) {
+                    Text(
+                        text = sourceLabel,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (active) MaterialTheme.colorScheme.onTertiaryContainer
+                        else MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+                if (group.hits.size > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (active) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Text(
+                            text = "${group.hits.size} matches",
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (active) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = highlightAnnotated(
+                    snippet,
+                    query,
+                    if (active) activeHighlight else baseHighlight,
+                    activeHighlight,
+                    if (active) excerpt.activeOccurrence else null,
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 @Composable
 private fun MessageBubble(
     message: UiMessage,
     isLatest: Boolean,
     isScrolling: Boolean,
+    highlightQuery: String? = null,
+    activeHit: ChatSearchHit? = null,
     onRetry: (() -> Unit)?,
     actionsEnabled: Boolean,
     onResend: () -> Unit,
@@ -1607,6 +2133,8 @@ private fun MessageBubble(
     var openTool by remember { mutableStateOf<TraceEntry?>(null) }
     val maxBubbleWidth = minOf(420.dp, (LocalConfiguration.current.screenWidthDp * 0.78f).dp)
     val tapRevealModifier = if (isLatest) Modifier else Modifier.tapObserver { actionsRevealed = !actionsRevealed }
+    val searchHighlight = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+    val activeSearchHighlight = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f)
 
     Column(
         modifier = Modifier
@@ -1655,8 +2183,18 @@ private fun MessageBubble(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(Modifier.width(8.dp))
+                                val attachmentName = attachment.name ?: "attachment"
+                                val attachmentActive = activeHit
+                                    ?.takeIf {
+                                        it.field == ChatSearchField.ATTACHMENT_NAME && it.fieldIndex == index
+                                    }
+                                    ?.occurrence
                                 Text(
-                                    attachment.name ?: "attachment",
+                                    text = if (highlightQuery.isNullOrBlank()) AnnotatedString(attachmentName)
+                                    else highlightAnnotated(
+                                        attachmentName, highlightQuery, searchHighlight,
+                                        activeSearchHighlight, attachmentActive,
+                                    ),
                                     style = MaterialTheme.typography.labelLarge,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1680,7 +2218,7 @@ private fun MessageBubble(
         }
         val lastTrace = message.trace.lastOrNull()
         if (message.isAssistant && message.trace.isNotEmpty()) {
-            message.trace.forEach { entry ->
+            message.trace.forEachIndexed { traceIndex, entry ->
                 when (entry.kind) {
                     TraceKind.THOUGHT -> {
                         ThinkingBlock(
@@ -1694,10 +2232,17 @@ private fun MessageBubble(
                         Spacer(Modifier.height(6.dp))
                     }
                     TraceKind.TEXT -> {
+                        val traceActive = activeHit
+                            ?.takeIf {
+                                it.field == ChatSearchField.TRACE_TEXT && it.fieldIndex == traceIndex
+                            }
+                            ?.occurrence
                         AssistantMarkdown(
                             text = entry.text,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).then(tapRevealModifier),
                             isScrolling = isScrolling,
+                            highlightQuery = highlightQuery,
+                            activeOccurrence = traceActive,
                         )
                     }
                     TraceKind.TOOL -> {
@@ -1730,10 +2275,15 @@ private fun MessageBubble(
         } else if (message.content.isNotBlank()) {
             if (message.isAssistant) {
                 // Assistant replies flow on the canvas like a document, without a bubble.
+                val contentActive = activeHit
+                    ?.takeIf { it.field == ChatSearchField.CONTENT }
+                    ?.occurrence
                 AssistantMarkdown(
                     message.content,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).then(tapRevealModifier),
                     isScrolling = isScrolling,
+                    highlightQuery = highlightQuery,
+                    activeOccurrence = contentActive,
                 )
             } else {
                 Surface(
@@ -1742,8 +2292,15 @@ private fun MessageBubble(
                     modifier = Modifier.widthIn(max = maxBubbleWidth).then(tapRevealModifier),
                 ) {
                     SelectionContainer {
+                        val contentActive = activeHit
+                            ?.takeIf { it.field == ChatSearchField.CONTENT }
+                            ?.occurrence
                         Text(
-                            text = message.content,
+                            text = if (highlightQuery.isNullOrBlank()) AnnotatedString(message.content)
+                            else highlightAnnotated(
+                                message.content, highlightQuery, searchHighlight,
+                                activeSearchHighlight, contentActive,
+                            ),
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
                             color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.bodyLarge,
@@ -1849,7 +2406,9 @@ private fun ToolCallRow(entry: TraceEntry, running: Boolean, onClick: () -> Unit
 
 private data class ToolOverviewItem(
     val title: String,
-    val subtitle: String?,
+    val url: String?,
+    val host: String?,
+    val snippet: String,
     val body: String,
 )
 
@@ -1873,13 +2432,15 @@ private fun parseToolOverview(entry: TraceEntry, result: String): List<ToolOverv
                 if (title.isEmpty()) return@mapNotNull null
                 val url = lines.firstOrNull { it.trim().startsWith("URL:") }
                     ?.trim()?.removePrefix("URL:")?.trim()?.takeIf { it.isNotEmpty() }
-                val snippet = lines.drop(1)
+                val content = lines.drop(1)
                     .filterNot { it.trim().startsWith("URL:") }
                     .joinToString("\n").trim()
                 ToolOverviewItem(
                     title = title,
-                    subtitle = url?.let(::shortToolHost),
-                    body = listOfNotNull(url, snippet.takeIf { it.isNotBlank() }).joinToString("\n\n"),
+                    url = url,
+                    host = url?.let(::shortToolHost),
+                    snippet = content,
+                    body = content,
                 )
             }
             if (items.isNotEmpty()) return items
@@ -1889,11 +2450,14 @@ private fun parseToolOverview(entry: TraceEntry, result: String): List<ToolOverv
         val url = toolArgument(entry, "url")
         val prefix = url?.let { "Content of $it:" }
         if (prefix != null && trimmed.startsWith(prefix)) {
+            val content = trimmed.removePrefix(prefix).trim()
             return listOf(
                 ToolOverviewItem(
                     title = url,
-                    subtitle = shortToolHost(url),
-                    body = trimmed.removePrefix(prefix).trim(),
+                    url = url,
+                    host = shortToolHost(url),
+                    snippet = content,
+                    body = content,
                 ),
             )
         }
@@ -1901,51 +2465,84 @@ private fun parseToolOverview(entry: TraceEntry, result: String): List<ToolOverv
     return emptyList()
 }
 
+private fun openToolUrl(context: Context, url: String) {
+    val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    if (scheme != "http" && scheme != "https") return
+    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+}
+
 @Composable
 private fun ToolOverviewItemRow(item: ToolOverviewItem) {
+    val context = LocalContext.current
     var expanded by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .clickable { expanded = !expanded }
-                .padding(vertical = 10.dp),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (expanded) Int.MAX_VALUE else 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (expanded && !item.subtitle.isNullOrBlank()) {
-                    Spacer(Modifier.height(2.dp))
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            if (item.url != null) openToolUrl(context, item.url) else expanded = !expanded
+                        },
+                ) {
                     Text(
-                        text = item.subtitle,
+                        text = item.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!item.host.isNullOrBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = item.host,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (!expanded && item.snippet.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = item.snippet,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "Collapse result" else "Expand result",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (expanded && item.body.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Spacer(Modifier.height(8.dp))
+                SelectionContainer {
+                    Text(
+                        text = item.body,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            }
-            Icon(
-                imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = if (expanded) "Collapse result" else "Expand result",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp).size(18.dp),
-            )
-        }
-        if (expanded && item.body.isNotBlank()) {
-            SelectionContainer {
-                Text(
-                    text = item.body,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 10.dp),
-                )
             }
         }
     }

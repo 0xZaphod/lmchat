@@ -44,7 +44,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
 
@@ -135,13 +134,21 @@ internal suspend fun prewarmAssistantMarkdown(
 
 /** Selectable native Markdown text with horizontally scrolling code blocks and conflated streaming updates. */
 @Composable
-fun AssistantMarkdown(text: String, modifier: Modifier = Modifier, isScrolling: Boolean = false) {
+fun AssistantMarkdown(
+    text: String,
+    modifier: Modifier = Modifier,
+    isScrolling: Boolean = false,
+    highlightQuery: String? = null,
+    activeOccurrence: Int? = null,
+) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val contentColor = colors.onSurface.toArgb()
     val linkColor = colors.primary.toArgb()
     val codeColor = colors.surfaceContainerHigh.toArgb()
     val outlineColor = colors.outline.toArgb()
+    val highlightColor = colors.primary.copy(alpha = 0.30f).toArgb()
+    val activeHighlightColor = colors.tertiary.copy(alpha = 0.65f).toArgb()
     // Each bubble owns a renderer: table visitors have mutable state during rendering.
     val renderer = remember(context, contentColor, linkColor, codeColor, outlineColor) {
         createMarkdownRenderer(context, contentColor, linkColor, codeColor, outlineColor)
@@ -176,8 +183,6 @@ fun AssistantMarkdown(text: String, modifier: Modifier = Modifier, isScrolling: 
                         shownSource = source
                     }
                 }
-                // Conflate rapid tokens without delaying the final update indefinitely.
-                delay(50)
             }
         }
     }
@@ -185,7 +190,10 @@ fun AssistantMarkdown(text: String, modifier: Modifier = Modifier, isScrolling: 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         rendered?.forEach { block ->
             when (block) {
-                is RenderedBlock.Text -> NativeMarkdownText(block.spanned, renderer, contentColor, linkColor)
+                is RenderedBlock.Text -> NativeMarkdownText(
+                    block.spanned, renderer, contentColor, linkColor,
+                    highlightQuery, highlightColor, activeHighlightColor, activeOccurrence,
+                )
                 is RenderedBlock.Code -> CodeBlockCard(block.code, block.language)
             }
         }
@@ -198,11 +206,21 @@ private fun NativeMarkdownText(
     renderer: Markwon,
     contentColor: Int,
     linkColor: Int,
+    highlightQuery: String?,
+    highlightColor: Int,
+    activeHighlightColor: Int,
+    activeOccurrence: Int?,
 ) {
     val typography = MaterialTheme.typography.bodyLarge
     val density = LocalDensity.current
     val fontSize = with(density) { typography.fontSize.toPx() }
     val lineSpacing = with(density) { typography.lineHeight.toPx() } - fontSize
+    val displayed = remember(rendered, highlightQuery, highlightColor, activeHighlightColor, activeOccurrence) {
+        if (highlightQuery.isNullOrBlank()) rendered
+        else highlightSpanned(
+            rendered, highlightQuery, highlightColor, activeHighlightColor, activeOccurrence,
+        )
+    }
 
     AndroidView(
         modifier = Modifier.fillMaxWidth(),
@@ -223,9 +241,9 @@ private fun NativeMarkdownText(
             if (view.lineSpacingExtra != spacing || view.lineSpacingMultiplier != 1f) {
                 view.setLineSpacing(spacing, 1f)
             }
-            if (view.tag !== rendered) {
-                renderer.setParsedMarkdown(view, rendered)
-                view.tag = rendered
+            if (view.tag !== displayed) {
+                renderer.setParsedMarkdown(view, displayed)
+                view.tag = displayed
             }
         },
     )

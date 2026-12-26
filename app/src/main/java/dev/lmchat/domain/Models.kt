@@ -35,7 +35,13 @@ enum class ServerType(val label: String, val defaultPort: Int, val fixedUrl: Str
 data class ModelMetadata(
     val supportsImages: Boolean? = null,
     val contextLength: Int? = null,
-)
+) {
+    /** Keep last known values when a transient refresh returns no field. */
+    fun mergeWith(previous: ModelMetadata?): ModelMetadata = if (previous == null) this else ModelMetadata(
+        supportsImages = supportsImages ?: previous.supportsImages,
+        contextLength = contextLength ?: previous.contextLength,
+    )
+}
 
 /** True when [host] is a full HTTP(S) URL, which owns its scheme and port. */
 fun isFullUrl(host: String): Boolean {

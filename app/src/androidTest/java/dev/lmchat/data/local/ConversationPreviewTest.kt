@@ -33,4 +33,33 @@ class ConversationPreviewTest {
             repo.deleteConversation(newer.id)
         }
     }
+
+    @Test
+    fun searchFindsPhrasesTitlesAndTreatsWildcardsLiterally() = runBlocking {
+        val container = (InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as LMChatApplication).container
+        val repo = container.chatRepository
+        val dao = container.database.messageDao()
+        val older = repo.createConversation(null, null, null)
+        val newer = repo.createConversation(null, null, null)
+        try {
+            repo.renameConversation(newer.id, "Alpha planning")
+            dao.insert(MessageEntity(java.util.UUID.randomUUID().toString(), older.id, "user", "Find a Hotel", 10))
+            dao.insert(MessageEntity(java.util.UUID.randomUUID().toString(), older.id, "assistant", "Latest hotel answer 50% off", 20))
+            dao.insert(MessageEntity(java.util.UUID.randomUUID().toString(), newer.id, "user", "Other prompt", 30))
+            val hotel = repo.observeConversationSearch("  HOTEL ").first()
+            assertEquals(listOf(older.id), hotel.map { it.conversationId })
+            assertEquals("Latest hotel answer 50% off", hotel.single().snippet)
+            assertEquals(2, hotel.single().matchCount)
+            assertEquals(true, hotel.single().messageId != null)
+            val title = repo.observeConversationSearch("alpha planning").first()
+            assertEquals(listOf(newer.id), title.map { it.conversationId })
+            assertEquals(null, title.single().snippet)
+            val percent = repo.observeConversationSearch("%").first()
+            assertEquals(listOf(older.id), percent.map { it.conversationId })
+            assertEquals(emptyList<ConversationSearchMatch>(), repo.observeConversationSearch("   ").first())
+        } finally {
+            repo.deleteConversation(older.id)
+            repo.deleteConversation(newer.id)
+        }
+    }
 }

@@ -12,12 +12,13 @@ In Settings, scan for a server or enter its address, then choose a model and sta
 
 ## Features
 
-- **Streaming chat** — watch replies arrive as the server generates them, including while the app is in the background or the screen is off
+- **Streaming chat** — watch replies arrive as the server generates them, including while the app is in the background or the screen is off; the reading position stays steady when you scroll away
 - **Markdown replies** — headings, emphasis, lists, quotes, links, tables, and monospace code; select and copy response text
 - **Images** — imports are limited to 10 MiB per file; image options enable in the attachment sheet when the selected model reports vision support or you enable **Allow images for this model**; images are sent as data-URIs
 - **Documents** — attach PDF, TXT, MD, CSV, JSON, XML, HTML, or source files; text is extracted and inlined into the prompt (8 MiB per file, at most 200 PDF pages, extracted text capped at 120,000 characters)
 - **Network scanner** — finds compatible LLM servers on your local network, with common port shortcuts
-- **Multiple chats** — conversation history persisted locally (Room), rename & delete
+- **Multiple chats** — conversation history persisted locally (Room), rename & delete, and search across chats
+- **In-chat search & Markdown export** — find phrases with grouped, highlighted results and match navigation; export any conversation as Markdown from the chat menu
 - **OpenCode Go & Zen** — connect to OpenCode's hosted inference endpoints with your API key; Go's 5-hour, weekly, and monthly usage meters appear in the context popup
 - **Web access** — optional setting lets models search DuckDuckGo and read fetched pages (requires tool calling)
 - **Visible thinking & tools** — reasoning models' thoughts stream in collapsible blocks with durations, and web tool calls appear inline with expandable overview details; control thought expansion with **Expand Thinking** in Settings

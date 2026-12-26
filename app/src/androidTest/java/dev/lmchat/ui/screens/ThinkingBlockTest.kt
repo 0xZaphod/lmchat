@@ -136,25 +136,25 @@ class ThinkingBlockTest {
             }
             compose.waitForIdle()
             assertTrue(
-                "Collapsed results must hide snippets",
-                compose.onAllNodes(hasText("First snippet text", substring = true)).fetchSemanticsNodes().isEmpty() &&
-                    compose.onAllNodes(hasText("Second snippet text", substring = true)).fetchSemanticsNodes().isEmpty(),
+                "Collapsed results must show snippets",
+                compose.onAllNodes(hasText("First snippet text", substring = true)).fetchSemanticsNodes().isNotEmpty() &&
+                    compose.onAllNodes(hasText("Second snippet text", substring = true)).fetchSemanticsNodes().isNotEmpty(),
             )
-            compose.onNodeWithText("First result").performClick()
+            compose.onAllNodesWithContentDescription("Expand result")[0].performClick()
             compose.waitUntil(5000) {
-                compose.onAllNodes(hasText("First snippet text", substring = true)).fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithContentDescription("Collapse result").fetchSemanticsNodes().isNotEmpty()
             }
             assertTrue(
                 "Expanding one result must leave the other collapsed",
-                compose.onAllNodes(hasText("Second snippet text", substring = true)).fetchSemanticsNodes().isEmpty(),
+                compose.onAllNodesWithContentDescription("Expand result").fetchSemanticsNodes().size == 1,
             )
-            compose.onNodeWithText("First result").performClick()
+            compose.onAllNodesWithContentDescription("Collapse result")[0].performClick()
             compose.waitUntil(5000) {
-                compose.onAllNodes(hasText("First snippet text", substring = true)).fetchSemanticsNodes().isEmpty()
+                compose.onAllNodesWithContentDescription("Expand result").fetchSemanticsNodes().size == 2
             }
-            compose.onNodeWithText("Second result").performClick()
+            compose.onAllNodesWithContentDescription("Expand result")[1].performClick()
             compose.waitUntil(5000) {
-                compose.onAllNodes(hasText("Second snippet text", substring = true)).fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithContentDescription("Collapse result").fetchSemanticsNodes().size == 1
             }
         } finally {
             runBlocking { container.chatRepository.deleteConversation(chat.id) }

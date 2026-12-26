@@ -4,6 +4,8 @@ import androidx.room.withTransaction
 import dev.lmchat.data.local.AppDatabase
 import dev.lmchat.data.local.AttachmentEntity
 import dev.lmchat.data.local.ConversationEntity
+import dev.lmchat.data.local.ConversationSearchMatch
+import dev.lmchat.data.local.ConversationWithPreview
 import dev.lmchat.data.local.MessageEntity
 import dev.lmchat.data.local.MessageWithAttachments
 import dev.lmchat.data.remote.ChatBodyBuilder
@@ -24,6 +26,9 @@ import dev.lmchat.domain.ServerProbeResult
 import dev.lmchat.domain.TraceEntry
 import dev.lmchat.domain.TraceKind
 import dev.lmchat.domain.UiMessage
+import dev.lmchat.domain.chatSearchHitSnippet
+import dev.lmchat.domain.matchesChatSearch
+import dev.lmchat.domain.searchChatHits
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +36,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -49,6 +55,33 @@ import java.util.concurrent.atomic.AtomicReference
 
 private fun List<TraceEntry>.toTraceJson(): String? =
     takeIf { it.isNotEmpty() }?.let { REQUEST_JSON.encodeToString(it) }
+
+internal fun conversationSearchMatches(
+    conversations: List<ConversationWithPreview>,
+    messagesByConversation: Map<String, List<UiMessage>>,
+    query: String,
+): List<ConversationSearchMatch> {
+    val needle = query.trim()
+    if (needle.isEmpty()) return emptyList()
+    return conversations.mapNotNull { item ->
+        val conversation = item.conversation
+        val messages = messagesByConversation[conversation.id].orEmpty()
+        val hits = searchChatHits(messages, needle)
+        val latestHit = hits.lastOrNull()
+        val titleMatches = conversation.title.contains(needle, ignoreCase = true)
+        if (!titleMatches && latestHit == null) return@mapNotNull null
+        val snippet = latestHit?.let { chatSearchHitSnippet(it, needle) }
+        ConversationSearchMatch(
+            conversationId = conversation.id,
+            title = conversation.title,
+            model = conversation.model,
+            updatedAt = conversation.updatedAt,
+            snippet = snippet,
+            matchCount = hits.size + if (titleMatches) 1 else 0,
+            messageId = latestHit?.message?.id,
+        )
+    }
+}
 
 /**
  * Owns all conversation/message persistence and the chat streaming lifecycle.
@@ -100,6 +133,16 @@ class ChatRepository(
 
     fun observeConversationsWithPreview(): Flow<List<dev.lmchat.data.local.ConversationWithPreview>> =
         conversations.observeAllWithPreview()
+
+    fun observeConversationSearch(query: String): Flow<List<ConversationSearchMatch>> {
+        val needle = query.trim()
+        if (needle.isEmpty()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return combine(observeConversationsWithPreview(), messages.observeAllWithAttachments()) { list, rows ->
+            val byConversation = rows.groupBy({ it.message.conversationId }) { it.toUi() }
+                .mapValues { (_, messages) -> messages.sortedBy { it.createdAt } }
+            conversationSearchMatches(list, byConversation, needle)
+        }
+    }
 
     fun observeConversation(id: String): Flow<ConversationEntity?> = conversations.observe(id)
 

@@ -23,6 +23,16 @@ data class ConversationWithPreview(
     val lastMessage: String?,
 )
 
+data class ConversationSearchMatch(
+    val conversationId: String,
+    val title: String,
+    val model: String?,
+    val updatedAt: Long,
+    val snippet: String?,
+    val matchCount: Int = 1,
+    val messageId: String? = null,
+)
+
 @Dao
 interface ConversationDao {
     @Query("SELECT * FROM conversations ORDER BY updatedAt DESC")
@@ -71,6 +81,10 @@ interface MessageDao {
     @Transaction
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAt ASC, rowid ASC")
     fun observeByConversation(conversationId: String): Flow<List<MessageWithAttachments>>
+
+    @Transaction
+    @Query("SELECT * FROM messages ORDER BY createdAt DESC, rowid DESC")
+    fun observeAllWithAttachments(): Flow<List<MessageWithAttachments>>
 
     @Insert
     suspend fun insert(message: MessageEntity)

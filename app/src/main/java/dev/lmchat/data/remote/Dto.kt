@@ -119,10 +119,41 @@ data class Usage(
     val prompt_tokens: Int? = null,
     val completion_tokens: Int? = null,
     val total_tokens: Int? = null,
+    val opencode: OpenCodeUsage? = null,
 ) {
     val contextTokens: Int?
-        get() = total_tokens ?: prompt_tokens?.let { prompt -> completion_tokens?.let { prompt + it } }
+        get() = opencodeTotalTokens
+            ?: total_tokens
+            ?: prompt_tokens?.let { prompt -> completion_tokens?.let { prompt + it } }
+
+    /** OpenCode splits cached prompt tokens out of prompt_tokens, so sum its full token bill. */
+    private val opencodeTotalTokens: Int?
+        get() = opencode?.tokens?.let { tokens ->
+            val parts = listOfNotNull(
+                tokens.input,
+                tokens.cache_read,
+                tokens.cache_write_5m,
+                tokens.cache_write_1h,
+                tokens.output ?: tokens.reasoning,
+            )
+            if (parts.isEmpty()) null else parts.sum()
+        }?.takeIf { it > 0 }
 }
+
+@Serializable
+data class OpenCodeUsage(
+    val tokens: OpenCodeTokens? = null,
+)
+
+@Serializable
+data class OpenCodeTokens(
+    val input: Int? = null,
+    val output: Int? = null,
+    val reasoning: Int? = null,
+    val cache_read: Int? = null,
+    @SerialName("cache_write_5m") val cache_write_5m: Int? = null,
+    @SerialName("cache_write_1h") val cache_write_1h: Int? = null,
+)
 
 /** OpenCode Go 5-hour / weekly / monthly meters from GET /inference/go/v1/usage. */
 @Serializable

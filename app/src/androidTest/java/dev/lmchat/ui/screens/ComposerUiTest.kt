@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.lmchat.LMChatApplication
@@ -53,6 +54,35 @@ class ComposerUiTest {
             compose.onNodeWithText("Choose image").assertIsDisplayed()
             compose.onNodeWithText("Take photo").assertIsDisplayed()
             compose.onNodeWithText("Attach document").assertIsDisplayed()
+        } finally {
+            cleanupChat(chat.id)
+        }
+    }
+
+
+    @Test fun inChatSearchFiltersMessagesAndRestoresChat() {
+        val chat = runBlocking { container.chatRepository.createConversation(null, null, null) }
+        try {
+            runBlocking {
+                container.database.messageDao().insert(
+                    MessageEntity(UUID.randomUUID().toString(), chat.id, "user", "Alpha first", 1),
+                )
+                container.database.messageDao().insert(
+                    MessageEntity(UUID.randomUUID().toString(), chat.id, "user", "Beta second", 2),
+                )
+            }
+            compose.setContent { LMChatTheme { ChatScreen(chat.id, {}, {}) } }
+            compose.waitUntil(5000) { compose.onAllNodesWithText("Beta second").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("Search in chat").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Search query").performTextInput("alpha")
+            compose.waitForIdle()
+            compose.onNodeWithText("Alpha first").assertExists()
+            compose.onNodeWithText("Beta second").assertDoesNotExist()
+            compose.onNodeWithText("Message 1 of 1 · 1 match").assertExists()
+            compose.onNodeWithContentDescription("Close search").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("Beta second").assertExists()
         } finally {
             cleanupChat(chat.id)
         }

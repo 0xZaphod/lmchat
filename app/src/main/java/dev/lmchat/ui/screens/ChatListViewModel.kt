@@ -4,11 +4,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.lmchat.AppContainer
+import dev.lmchat.data.local.ConversationSearchMatch
 import dev.lmchat.data.local.ConversationWithPreview
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -17,6 +22,9 @@ data class ChatListUiState(
     val defaultHost: String = "",
     val defaultPort: Int = 0,
     val connected: Boolean = false,
+    val searchQuery: String = "",
+    val searchResults: List<ConversationSearchMatch> = emptyList(),
+    val searching: Boolean = false,
 )
 
 class ChatListViewModel(private val container: AppContainer) : ViewModel() {
@@ -26,20 +34,42 @@ class ChatListViewModel(private val container: AppContainer) : ViewModel() {
 
     private val defaultHost = MutableStateFlow(settings.host)
     private val defaultPort = MutableStateFlow(settings.port)
+    private val searchQuery = MutableStateFlow("")
+
+    private data class SearchOutcome(val query: String, val results: List<ConversationSearchMatch>)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val searchOutcome: StateFlow<SearchOutcome> =
+        searchQuery.flatMapLatest { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) flowOf(SearchOutcome("", emptyList()))
+            else repo.observeConversationSearch(trimmed).map { SearchOutcome(trimmed, it) }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, SearchOutcome("", emptyList()))
 
     val uiState: StateFlow<ChatListUiState> =
         combine(
             repo.observeConversationsWithPreview(),
             defaultHost,
             defaultPort,
-        ) { list, host, port ->
+            searchQuery,
+            searchOutcome,
+        ) { list, host, port, query, outcome ->
+            val trimmed = query.trim()
+            val ready = outcome.query == trimmed
             ChatListUiState(
                 conversations = list,
                 defaultHost = host,
                 defaultPort = port,
                 connected = host.isNotBlank() && port > 0,
+                searchQuery = query,
+                searchResults = if (ready) outcome.results else emptyList(),
+                searching = trimmed.isNotEmpty() && !ready,
             )
         }.stateIn(viewModelScope, SharingStarted.Eagerly, ChatListUiState())
+
+    fun setSearchQuery(query: String) {
+        searchQuery.value = query
+    }
 
     private var creatingChat = false
 

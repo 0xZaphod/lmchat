@@ -224,7 +224,6 @@ class ChatViewModel(
         }
         viewModelScope.launch {
             combine(server, selectedModel) { s, model -> s to model }.collectLatest { (s, model) ->
-                metadataResult.value = null
                 contextLimitLookupJob?.cancel()
                 if (s != null && model != null) refreshContextLimit(force = true)
             }
@@ -242,7 +241,6 @@ class ChatViewModel(
 
     fun refreshModels() {
         modelRefreshJob?.cancel()
-        metadataResult.value = null
         probeOutcome.value = ProbeOutcome.PENDING
         modelRefreshJob = viewModelScope.launch {
             val s = serverFlow.first { it != null } ?: return@launch
@@ -271,7 +269,6 @@ class ChatViewModel(
     }
 
     fun selectModel(model: String) {
-        metadataResult.value = null
         if (selectedModel.value == model) refreshContextLimit(force = true)
         selectedModel.value = model
         viewModelScope.launch {
@@ -289,7 +286,10 @@ class ChatViewModel(
             val activeServer = serverFlow.first() ?: return@launch
             val details = container.client.modelMetadata(activeServer, model)
             if (selectedModel.value == model && serverFlow.first() == activeServer) {
-                metadataResult.value = MetadataResult(activeServer, model, details)
+                val previous = metadataResult.value
+                    ?.takeIf { it.server == activeServer && it.model == model }
+                    ?.details
+                metadataResult.value = MetadataResult(activeServer, model, details.mergeWith(previous))
             }
         }
     }

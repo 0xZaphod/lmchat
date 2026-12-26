@@ -1,5 +1,6 @@
 package dev.lmchat
 
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,9 +16,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import dev.lmchat.ui.screens.ChatListScreen
 import dev.lmchat.ui.screens.ChatListViewModel
 import dev.lmchat.ui.screens.ChatScreen
@@ -85,16 +88,36 @@ private fun LMChatApp(updates: dev.lmchat.ui.screens.UpdateViewModel) {
         composable("chats") {
             ChatListScreen(
                 viewModel = viewModel(factory = ChatListViewModel.factory(container)),
-                onOpenChat = { id -> navController.navigate("chat/$id") },
+                onOpenChat = { id, search, messageId ->
+                    navController.navigate(
+                        "chat/$id?search=${Uri.encode(search.orEmpty())}&message=${Uri.encode(messageId.orEmpty())}",
+                    )
+                },
                 onOpenSettings = { navController.navigate("settings") },
             )
         }
-        composable("chat/{conversationId}") { backStackEntry ->
+        composable(
+            route = "chat/{conversationId}?search={search}&message={message}",
+            arguments = listOf(
+                navArgument("search") {
+                    type = NavType.StringType
+                    defaultValue = ""
+                },
+                navArgument("message") {
+                    type = NavType.StringType
+                    defaultValue = ""
+                },
+            ),
+        ) { backStackEntry ->
             val conversationId = backStackEntry.arguments?.getString("conversationId").orEmpty()
+            val search = backStackEntry.arguments?.getString("search").orEmpty()
+            val messageId = backStackEntry.arguments?.getString("message").orEmpty()
             ChatScreen(
                 conversationId = conversationId,
                 onBack = { navController.popBackStack() },
                 onOpenScanner = { navController.navigate("settings") },
+                initialSearchQuery = search.takeIf { it.isNotBlank() },
+                initialMessageId = messageId.takeIf { it.isNotBlank() },
             )
         }
         composable("settings") {

@@ -135,6 +135,77 @@ class WebToolLoopTest {
         }
     }
 
+    @Test fun leakedDsmlToolCallsAreRecoveredAndExecuted() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val llm = MockWebServer()
+        val searchServer = MockWebServer()
+        llm.start()
+        searchServer.start()
+        fun chunk(content: String): String {
+            val escaped = content.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+            return "data: {\"choices\":[{\"delta\":{\"content\":\"$escaped\"},\"finish_reason\":null}]}\n\n"
+        }
+        try {
+            val dsml = "< | DSML | calls>< | DSML | invoke name=\"web_search\">< | DSML | parameter name=\"query\" string=\"true\">test query</ | DSML | parameter></ | DSML | invoke></ | DSML | calls>"
+            val split = dsml.length / 2
+            llm.enqueue(sse(
+                chunk("Let me check. ") +
+                    chunk(dsml.substring(0, split)) +
+                    chunk(dsml.substring(split)) +
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+                    "data: [DONE]\n\n",
+            ))
+            llm.enqueue(sse(
+                chunk("Recovered answer.") +
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+                    "data: [DONE]\n\n",
+            ))
+            searchServer.enqueue(MockResponse().setBody(ddgHtml))
+            val repo = ChatRepository(
+                db = db,
+                client = LmStudioClient(LmStudioClient.buildClient()),
+                scope = scope,
+                searchClient = SearchClient(
+                    okhttp3.OkHttpClient.Builder().followRedirects(false).build(),
+                    ddgHtmlUrl = searchServer.url("/html").toString(),
+                ),
+            )
+            val info = ServerInfo("127.0.0.1", llm.port)
+            val chat = repo.createConversation(info, "model", null)
+            val assistantId = repo.sendChat(
+                conversation = chat,
+                server = info,
+                model = "model",
+                userText = "Search this",
+                userAttachments = emptyList(),
+                webTools = true,
+                onProgress = { _, _ -> },
+            )
+            val messages = withTimeout(10_000) {
+                repo.observeMessages(chat.id).first { rows ->
+                    rows.any { it.id == assistantId && it.status != "streaming" }
+                }
+            }
+            val assistant = messages.first { it.id == assistantId }
+            assertEquals("done", assistant.status)
+            assertEquals("Recovered answer.", assistant.content)
+            assertFalse(assistant.content.contains("DSML"))
+            val toolEntry = assistant.trace.first { it.kind == TraceKind.TOOL }
+            assertEquals("web_search", toolEntry.toolName)
+            assertTrue(toolEntry.arguments.contains("test query"))
+            assertTrue(toolEntry.result.orEmpty().contains("Example Result"))
+            assertTrue(assistant.trace.filter { it.kind == TraceKind.TEXT }.any { it.text == "Let me check." })
+            assertEquals(1, searchServer.requestCount)
+            assertEquals(2, llm.requestCount)
+        } finally {
+            scope.cancel()
+            db.close()
+            llm.shutdown()
+            searchServer.shutdown()
+        }
+    }
+
     @Test fun disabledWebToolsSendNoToolsField() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

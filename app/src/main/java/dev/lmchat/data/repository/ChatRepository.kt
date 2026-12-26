@@ -19,6 +19,8 @@ import dev.lmchat.data.remote.StreamOptions
 import dev.lmchat.data.remote.ToolCall
 import dev.lmchat.data.remote.ToolCallDto
 import dev.lmchat.data.remote.WebTools
+import dev.lmchat.data.remote.parseDsmlToolCalls
+import dev.lmchat.data.remote.visibleContentWithoutDsml
 import dev.lmchat.domain.Attachment
 import dev.lmchat.domain.AttachmentKind
 import dev.lmchat.domain.ServerInfo
@@ -55,6 +57,19 @@ import java.util.concurrent.atomic.AtomicReference
 
 private fun List<TraceEntry>.toTraceJson(): String? =
     takeIf { it.isNotEmpty() }?.let { REQUEST_JSON.encodeToString(it) }
+
+/** Some reasoning models reject any temperature except 1.0 with an upstream HTTP 400. */
+internal fun requiresTemperatureOne(error: Throwable): Boolean {
+    val message = error.message?.lowercase().orEmpty()
+    if (!message.contains("temperature")) return false
+    return message.contains("only 1") ||
+        message.contains("must be 1") ||
+        message.contains("must equal 1") ||
+        message.contains("only supports 1") ||
+        message.contains("temperature=1") ||
+        message.contains("temperature 1") ||
+        (message.contains("default") && message.contains("(1)"))
+}
 
 internal fun conversationSearchMatches(
     conversations: List<ConversationWithPreview>,
@@ -411,7 +426,7 @@ class ChatRepository(
             fun finalizeStreaming(status: String, error: String?) {
                 if (!finished.compareAndSet(false, true)) return
                 closeThought()
-                val text = buffer.toString()
+                val text = visibleContentWithoutDsml(buffer.toString())
                 val traceJson = currentTraceJson()
                 scope.launch {
                     writeMutex.lock()
@@ -452,7 +467,7 @@ class ChatRepository(
                                 persistContextTokens()
                                 messages.updateContentReasoningTrace(
                                     assistantId,
-                                    buffer.toString(),
+                                    visibleContentWithoutDsml(buffer.toString()),
                                     null,
                                     currentTraceJson(),
                                     "streaming",
@@ -472,6 +487,8 @@ class ChatRepository(
             // placeholder id right away while streaming continues in the background.
             ready.complete(assistantId)
             try {
+                // Omit sampling overrides so every server/model uses its own recommended defaults.
+                var requestTemperature: Double? = null
                 while (true) {
                     val useTools = webTools && toolRounds < MAX_TOOL_ROUNDS
                     val request = ChatRequest(
@@ -479,11 +496,12 @@ class ChatRepository(
                         messages = requestMessages + roundMessages,
                         stream = true,
                         stream_options = StreamOptions(include_usage = true),
-                        temperature = 0.7,
-                        top_p = 0.95,
+                        temperature = requestTemperature,
+                        top_p = null,
                         tools = if (useTools) WebTools.definitions() else null,
                         tool_choice = if (useTools) "auto" else null,
                     )
+                    var retryWithTemperatureOne = false
                     val roundDone = CompletableDeferred<List<ToolCall>?>()
                     val roundToolCalls = AtomicReference<List<ToolCall>>(emptyList())
                     lastFlushAt = 0L
@@ -492,7 +510,7 @@ class ChatRepository(
                         val now = System.currentTimeMillis()
                         if (now - lastFlushAt < FLUSH_MS) return
                         lastFlushAt = now
-                        val toWrite = buffer.toString()
+                        val toWrite = visibleContentWithoutDsml(buffer.toString())
                         val toWriteTrace = currentTraceJson()
                         val seq = roundSeq.get()
                         scope.launch {
@@ -521,7 +539,7 @@ class ChatRepository(
                             if (finished.get()) return@streamChat
                             if (buffer.isEmpty() && closeThought()) emitTrace()
                             buffer.append(token)
-                            val text = buffer.toString()
+                            val text = visibleContentWithoutDsml(buffer.toString())
                             tokenTracker.output(text)
                             onProgress(assistantId, text)
                             flushIfDue()
@@ -546,10 +564,19 @@ class ChatRepository(
                                 finalizeStreaming("error", "Interrupted")
                                 roundDone.complete(null)
                             } else {
-                                val calls = roundToolCalls.get()
+                                val explicitCalls = roundToolCalls.get()
+                                val recoveredCalls = if (explicitCalls.isEmpty() && webTools) {
+                                    parseDsmlToolCalls(buffer.toString())
+                                } else {
+                                    emptyList()
+                                }
+                                val calls = explicitCalls.ifEmpty { recoveredCalls }
                                 if (calls.isNotEmpty()) {
+                                    if (recoveredCalls.isNotEmpty()) {
+                                        onProgress(assistantId, visibleContentWithoutDsml(buffer.toString()))
+                                    }
                                     roundDone.complete(calls)
-                                } else if (buffer.isBlank()) {
+                                } else if (visibleContentWithoutDsml(buffer.toString()).isBlank()) {
                                     finalizeStreaming("error", "The server returned an empty response. Please retry.")
                                     roundDone.complete(null)
                                 } else {
@@ -559,10 +586,17 @@ class ChatRepository(
                             }
                         },
                         onError = { e ->
-                            finalizeStreaming(
-                                "error",
-                                if (stopRequested.get()) "Interrupted" else e.message ?: "Request failed",
-                            )
+                            if (buffer.isEmpty() && !stopRequested.get() &&
+                                requestTemperature != 1.0 && requiresTemperatureOne(e)
+                            ) {
+                                requestTemperature = 1.0
+                                retryWithTemperatureOne = true
+                            } else {
+                                finalizeStreaming(
+                                    "error",
+                                    if (stopRequested.get()) "Interrupted" else e.message ?: "Request failed",
+                                )
+                            }
                             roundDone.complete(null)
                         },
                         onContextTokens = { tokens ->
@@ -587,10 +621,11 @@ class ChatRepository(
                     if (stopRequested.get()) stream.source?.cancel()
 
                     val calls = roundDone.await()
+                    if (retryWithTemperatureOne) continue
                     if (calls.isNullOrEmpty()) break
                     if (!useTools) {
                         // Model asked for tools after the round limit; finish with what it has.
-                        if (buffer.isBlank()) {
+                        if (visibleContentWithoutDsml(buffer.toString()).isBlank()) {
                             finalizeStreaming("error", "The model kept requesting tools without answering. Please retry.")
                         } else {
                             finalizeStreaming("done", null)
@@ -601,7 +636,7 @@ class ChatRepository(
                     // Keep the chain interleaved: interim text, tool calls, and thoughts between rounds.
                     roundSeq.incrementAndGet()
                     closeThought()
-                    val interimText = buffer.toString().trim()
+                    val interimText = visibleContentWithoutDsml(buffer.toString()).trim()
                     if (interimText.isNotBlank()) {
                         trace += TraceEntry(kind = TraceKind.TEXT, text = interimText)
                         cachedTraceJson = null

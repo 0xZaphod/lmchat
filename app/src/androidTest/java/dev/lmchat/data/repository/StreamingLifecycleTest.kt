@@ -99,6 +99,34 @@ class StreamingLifecycleTest {
         }
     }
 
+    @Test fun retriesTemperatureOneRestrictionWithUpdatedRequest() = runBlocking {
+        withRepository { repo, _, server, info ->
+            val model = "kimi-k3.2-flash"
+            val chat = repo.createConversation(info, model, null)
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(400)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"error":{"message":"[invalid_request_error] invalid temperature: only 1 is allowed for this model"}}"""),
+            )
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"Works now\"}}]}\n\ndata: [DONE]\n\n"),
+            )
+            val id = repo.sendChat(chat, info, model, "hi", emptyList()) { _, _ -> }
+            val done = awaitMessage(repo, chat.id) { it.id == id && it.status == "done" }
+            assertEquals("Works now", done.content)
+            assertEquals(2, server.requestCount)
+            val first = server.takeRequest().body.readUtf8()
+            val second = server.takeRequest().body.readUtf8()
+            assertFalse(first.contains("\"temperature\""))
+            assertFalse(first.contains("\"top_p\""))
+            assertTrue(second.contains("\"temperature\":1.0"))
+            assertFalse(second.contains("\"top_p\""))
+        }
+    }
+
     @Test fun historyMutationsInvalidateContextAndCascadeAttachments() = runBlocking {
         withRepository { repo, db, _, info ->
             val chat = repo.createConversation(info, "model", null)

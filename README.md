@@ -20,7 +20,7 @@ In Settings, scan for a server or enter its address, then choose a model and sta
 - **Multiple chats** — conversation history persisted locally (Room), rename & delete
 - **OpenCode Go & Zen** — connect to OpenCode's hosted inference endpoints with your API key; Go's 5-hour, weekly, and monthly usage meters appear in the context popup
 - **Web access** — optional setting lets models search DuckDuckGo and read fetched pages (requires tool calling)
-- **Visible thinking** — reasoning models' thoughts stream in a scrollable, collapsible block; control it with **Expand Thinking** in Settings
+- **Visible thinking & tools** — reasoning models' thoughts stream in collapsible blocks with durations, and web tool calls appear inline with expandable overview details; control thought expansion with **Expand Thinking** in Settings
 - **Saved servers** — keep a list of servers, switch per chat or set a default; each chat remembers its server address and port, while API keys and saved server settings are shared; each server can store its own preferred model and system prompt
 - **Model picker** — choose from the server’s available models in a searchable bottom sheet
 

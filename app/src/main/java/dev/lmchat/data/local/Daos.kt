@@ -81,8 +81,15 @@ interface MessageDao {
     @Query("UPDATE messages SET content = :content, status = :status, error = :error WHERE id = :id")
     suspend fun updateContent(id: String, content: String, status: String, error: String?)
 
-    @Query("UPDATE messages SET content = :content, reasoning = :reasoning, status = :status, error = :error WHERE id = :id")
-    suspend fun updateContentAndReasoning(id: String, content: String, reasoning: String?, status: String, error: String?)
+    @Query("UPDATE messages SET content = :content, reasoning = :reasoning, trace = :trace, status = :status, error = :error WHERE id = :id")
+    suspend fun updateContentReasoningTrace(
+        id: String,
+        content: String,
+        reasoning: String?,
+        trace: String?,
+        status: String,
+        error: String?,
+    )
 
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND status != 'done' LIMIT 1")
     suspend fun findActive(conversationId: String): MessageEntity?

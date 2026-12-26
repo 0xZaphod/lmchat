@@ -55,6 +55,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.AttachFile
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Close
@@ -148,12 +150,15 @@ import coil.compose.AsyncImage
 import dev.lmchat.ui.components.AssistantMarkdown
 import dev.lmchat.LMChatApplication
 import dev.lmchat.data.remote.GoUsage
+import dev.lmchat.data.remote.JSON
+import dev.lmchat.data.remote.WebTools
 import dev.lmchat.data.util.AttachmentImportException
-import kotlinx.coroutines.flow.first
 import dev.lmchat.data.util.AttachmentFactory
 import dev.lmchat.domain.Attachment
 import dev.lmchat.domain.AttachmentKind
 import dev.lmchat.domain.ConnectionStatus
+import dev.lmchat.domain.TraceEntry
+import dev.lmchat.domain.TraceKind
 import dev.lmchat.domain.ServerInfo
 import dev.lmchat.domain.formatDurationShort
 import dev.lmchat.domain.formatTokens
@@ -165,8 +170,12 @@ import dev.lmchat.domain.UiMessage
 import dev.lmchat.ui.theme.LMConnectionOk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.roundToInt
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -225,7 +234,6 @@ fun ChatScreen(
 
     val listState = remember(conversationId) { LazyListState() }
     val showJumpToBottom by remember { derivedStateOf { listState.canScrollBackward } }
-    val isScrolling by remember { derivedStateOf { listState.isScrollInProgress } }
     val launchScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -337,6 +345,10 @@ fun ChatScreen(
     }
 
     var followResponse by remember(conversationId) { mutableStateOf(true) }
+    // Only user scrolling holds streaming Markdown steady; auto-follow must not freeze new content.
+    val isScrolling by remember(listState, conversationId) {
+        derivedStateOf { listState.isScrollInProgress && !followResponse }
+    }
     var initialReady by rememberSaveable(conversationId) { mutableStateOf(false) }
     val prewarmContentColor = MaterialTheme.colorScheme.onSurface.toArgb()
     val prewarmLinkColor = MaterialTheme.colorScheme.primary.toArgb()
@@ -1520,6 +1532,7 @@ private fun MessageBubble(
 ) {
     val isUser = message.isUser
     var actionsRevealed by remember { mutableStateOf(false) }
+    var openTool by remember { mutableStateOf<TraceEntry?>(null) }
     val maxBubbleWidth = minOf(420.dp, (LocalConfiguration.current.screenWidthDp * 0.78f).dp)
     val tapRevealModifier = if (isLatest) Modifier else Modifier.tapObserver { actionsRevealed = !actionsRevealed }
 
@@ -1583,17 +1596,54 @@ private fun MessageBubble(
             }
         }
 
-        val reasoning = message.reasoning?.takeIf { it.isNotBlank() }
-        if (message.isAssistant && reasoning != null) {
+        // Legacy messages stored one reasoning string; newer turns store an ordered trace.
+        val legacyReasoning = if (message.trace.isEmpty()) message.reasoning?.takeIf { it.isNotBlank() } else null
+        if (message.isAssistant && legacyReasoning != null) {
             ThinkingBlock(
-                text = reasoning,
+                text = legacyReasoning,
                 active = message.status == "streaming" && message.content.isBlank(),
                 expandable = expandThinking,
             )
             Spacer(Modifier.height(6.dp))
         }
+        val lastTrace = message.trace.lastOrNull()
+        if (message.isAssistant && message.trace.isNotEmpty()) {
+            message.trace.forEach { entry ->
+                when (entry.kind) {
+                    TraceKind.THOUGHT -> {
+                        ThinkingBlock(
+                            text = entry.text,
+                            active = message.status == "streaming" &&
+                                message.content.isBlank() &&
+                                entry === lastTrace,
+                            expandable = expandThinking,
+                            durationMs = entry.durationMs,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    TraceKind.TEXT -> {
+                        AssistantMarkdown(
+                            text = entry.text,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).then(tapRevealModifier),
+                            isScrolling = isScrolling,
+                        )
+                    }
+                    TraceKind.TOOL -> {
+                        ToolCallRow(
+                            entry = entry,
+                            running = message.status == "streaming" && entry.result == null,
+                            onClick = { openTool = entry },
+                        )
+                    }
+                }
+            }
+        }
 
-        if (message.status == "streaming" && message.content.isBlank()) {
+        val traceIsActive = lastTrace?.let { entry ->
+            entry.kind == TraceKind.THOUGHT && message.status == "streaming" && message.content.isBlank() ||
+                (entry.kind == TraceKind.TOOL && entry.result == null && message.status == "streaming")
+        } == true
+        if (message.status == "streaming" && message.content.isBlank() && !traceIsActive) {
             Column(Modifier.padding(horizontal = 16.dp), horizontalAlignment = Alignment.Start) {
                 TypingIndicator()
                 if (toolStatus != null) {
@@ -1677,6 +1727,235 @@ private fun MessageBubble(
             }
         }
     }
+
+    openTool?.let { entry ->
+        ToolDetailSheet(entry = entry, onDismiss = { openTool = null })
+    }
+}
+
+@Composable
+private fun ToolCallRow(entry: TraceEntry, running: Boolean, onClick: () -> Unit) {
+    val clickable = !running && entry.result != null
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = clickable, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (running) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.5.dp)
+        } else {
+            Icon(
+                imageVector = if (entry.toolName == WebTools.TOOL_SEARCH) Icons.Outlined.Language else Icons.Default.Description,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Text(
+            text = toolRowTitle(entry, running),
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (clickable) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (clickable) {
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = "View tool details",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+private data class ToolOverviewItem(
+    val title: String,
+    val subtitle: String?,
+    val body: String,
+)
+
+private fun shortToolHost(url: String): String =
+    url.substringAfter("://", url)
+        .substringBefore("/")
+        .substringBefore("?")
+        .removePrefix("www.")
+        .ifBlank { url }
+
+private fun parseToolOverview(entry: TraceEntry, result: String): List<ToolOverviewItem> {
+    val trimmed = result.trim()
+    if (entry.toolName == WebTools.TOOL_SEARCH) {
+        val blocks = trimmed.split(Regex("\\n\\s*\\n"))
+        if (blocks.size > 1) {
+            val items = blocks.drop(1).mapNotNull { block ->
+                val lines = block.lines()
+                val first = lines.firstOrNull()?.trim().orEmpty()
+                if (first.isBlank() || first.startsWith("[")) return@mapNotNull null
+                val title = first.replaceFirst(Regex("^\\d+\\.\\s*"), "").trim()
+                if (title.isEmpty()) return@mapNotNull null
+                val url = lines.firstOrNull { it.trim().startsWith("URL:") }
+                    ?.trim()?.removePrefix("URL:")?.trim()?.takeIf { it.isNotEmpty() }
+                val snippet = lines.drop(1)
+                    .filterNot { it.trim().startsWith("URL:") }
+                    .joinToString("\n").trim()
+                ToolOverviewItem(
+                    title = title,
+                    subtitle = url?.let(::shortToolHost),
+                    body = listOfNotNull(url, snippet.takeIf { it.isNotBlank() }).joinToString("\n\n"),
+                )
+            }
+            if (items.isNotEmpty()) return items
+        }
+    }
+    if (entry.toolName == WebTools.TOOL_FETCH) {
+        val url = toolArgument(entry, "url")
+        val prefix = url?.let { "Content of $it:" }
+        if (prefix != null && trimmed.startsWith(prefix)) {
+            return listOf(
+                ToolOverviewItem(
+                    title = url,
+                    subtitle = shortToolHost(url),
+                    body = trimmed.removePrefix(prefix).trim(),
+                ),
+            )
+        }
+    }
+    return emptyList()
+}
+
+@Composable
+private fun ToolOverviewItemRow(item: ToolOverviewItem) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded }
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = if (expanded) Int.MAX_VALUE else 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (expanded && !item.subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = item.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = if (expanded) "Collapse result" else "Expand result",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp).size(18.dp),
+            )
+        }
+        if (expanded && item.body.isNotBlank()) {
+            SelectionContainer {
+                Text(
+                    text = item.body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 10.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ToolDetailSheet(entry: TraceEntry, onDismiss: () -> Unit) {
+    val overview = remember(entry) {
+        entry.result?.let { parseToolOverview(entry, it) }.orEmpty()
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        ) {
+            Text(
+                text = toolRowTitle(entry, running = entry.result == null),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = entry.toolName,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(14.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            if (overview.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                overview.forEachIndexed { index, item ->
+                    if (index > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    }
+                    ToolOverviewItemRow(item)
+                }
+            } else {
+                Spacer(Modifier.height(14.dp))
+                SelectionContainer {
+                    Text(
+                        text = entry.result ?: "Still running…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun toolArgument(entry: TraceEntry, name: String): String? = runCatching {
+    JSON.parseToJsonElement(entry.arguments.ifBlank { "{}" }).jsonObject[name]?.jsonPrimitive?.contentOrNull
+}.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+
+private fun toolRowTitle(entry: TraceEntry, running: Boolean): String {
+    fun preview(value: String, max: Int): String =
+        if (value.length > max) value.take(max).trimEnd() + "…" else value
+    return when (entry.toolName) {
+        WebTools.TOOL_SEARCH -> {
+            val query = toolArgument(entry, "query")
+            if (query != null) {
+                (if (running) "Searching for “" else "Searched for “") + preview(query, 72) + "”"
+            } else if (running) "Searching the web…" else "Searched the web"
+        }
+        WebTools.TOOL_FETCH -> {
+            val url = toolArgument(entry, "url")
+            val target = url?.substringAfter("://")?.removePrefix("www.")?.trimEnd('/')?.substringBefore("?")
+            when {
+                target != null -> (if (running) "Reading " else "Read ") + preview(target, 64)
+                running -> "Reading a web page…"
+                else -> "Read a web page"
+            }
+        }
+        else -> (if (running) "Running " else "Ran ") + entry.toolName
+    }
 }
 
 @Composable
@@ -1703,7 +1982,12 @@ private fun BubbleActionIcon(
 }
 
 @Composable
-private fun ThinkingBlock(text: String, active: Boolean, expandable: Boolean) {
+private fun ThinkingBlock(
+    text: String,
+    active: Boolean,
+    expandable: Boolean,
+    durationMs: Long? = null,
+) {
     var override by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val expanded = override ?: expandable
     val scrollState = rememberScrollState()
@@ -1732,12 +2016,24 @@ private fun ThinkingBlock(text: String, active: Boolean, expandable: Boolean) {
                 if (active) {
                     CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp)
                 }
-                Text(
-                    if (active) "Thinking…" else "Thoughts",
+                Row(
                     modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        if (active) "Thinking…" else "Thoughts",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!active && durationMs != null) {
+                        Text(
+                            text = formatThoughtDuration(durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        )
+                    }
+                }
                 Icon(
                     imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                     contentDescription = if (expanded) "Collapse thinking" else "Expand thinking",
@@ -1762,6 +2058,15 @@ private fun ThinkingBlock(text: String, active: Boolean, expandable: Boolean) {
                     overflow = TextOverflow.Ellipsis,
                 )
             } else {
+                if (active) {
+                    // Key only on scrollState: restarting on every text delta can starve scrollTo during long thoughts.
+                    LaunchedEffect(scrollState) {
+                        snapshotFlow { scrollState.maxValue }.collect { max ->
+                            // Separate job so a user drag cancelling scrollTo cannot kill the follower.
+                            if (max != Int.MAX_VALUE) launch { scrollState.scrollTo(max) }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
                 val fadeHeight = 20.dp
                 val fadeHeightPx = with(density) { fadeHeight.toPx() }
@@ -1801,6 +2106,11 @@ private fun ThinkingBlock(text: String, active: Boolean, expandable: Boolean) {
             }
         }
     }
+}
+
+private fun formatThoughtDuration(durationMs: Long): String {
+    val seconds = durationMs / 1000
+    return if (seconds < 1) "<1s" else formatDurationShort(seconds)
 }
 
 @Composable

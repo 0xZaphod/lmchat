@@ -44,6 +44,7 @@ data class MessageEntity(
     val error: String? = null,
     val model: String? = null,
     val reasoning: String? = null,
+    val trace: String? = null,
 )
 
 @Entity(

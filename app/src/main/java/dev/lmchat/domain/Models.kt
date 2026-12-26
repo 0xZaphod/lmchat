@@ -2,6 +2,7 @@ package dev.lmchat.domain
 
 import java.util.UUID
 import kotlin.math.roundToInt
+import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
@@ -131,6 +132,20 @@ data class Attachment(
         if (kind == AttachmentKind.IMAGE && base64 != null) "data:${mimeType ?: "image/jpeg"};base64,$base64" else null
 }
 
+@Serializable
+enum class TraceKind { THOUGHT, TEXT, TOOL }
+
+/** One ordered step in an assistant turn: reasoning, interim text, or a tool call. */
+@Serializable
+data class TraceEntry(
+    val kind: TraceKind,
+    val text: String = "",
+    val toolName: String = "",
+    val arguments: String = "",
+    val result: String? = null,
+    val durationMs: Long? = null,
+)
+
 /** A message as rendered in the UI (room rows + attachments merged). */
 data class UiMessage(
     val id: String,
@@ -141,6 +156,7 @@ data class UiMessage(
     val error: String?,
     val attachments: List<Attachment> = emptyList(),
     val reasoning: String? = null,
+    val trace: List<TraceEntry> = emptyList(),
 ) {
     val isUser: Boolean get() = role == "user"
     val isAssistant: Boolean get() = role == "assistant"

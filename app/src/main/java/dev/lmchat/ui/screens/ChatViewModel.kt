@@ -14,6 +14,7 @@ import dev.lmchat.domain.ConnectionStatus
 import dev.lmchat.domain.ModelMetadata
 import dev.lmchat.domain.ServerType
 import dev.lmchat.domain.ServerInfo
+import dev.lmchat.domain.TraceEntry
 import dev.lmchat.domain.UiMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -46,7 +47,7 @@ class ChatViewModel(
 
     /** Live per-message text for in-flight responses (id -> full text). */
     private val liveText = MutableStateFlow<Map<String, String>>(emptyMap())
-    private val liveReasoning = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val liveTrace = MutableStateFlow<Map<String, List<TraceEntry>>>(emptyMap())
     private var retryingMessageId: String? = null
     private val operationInProgress = MutableStateFlow(false)
     private var sendInProgress: Boolean
@@ -58,12 +59,12 @@ class ChatViewModel(
     private var refreshedContextDuringStream = false
 
     val messages: StateFlow<List<UiMessage>> =
-        combine(repo.observeMessages(conversationId), liveText, liveReasoning) { list, live, reasoning ->
+        combine(repo.observeMessages(conversationId), liveText, liveTrace) { list, live, trace ->
             list.map { m ->
                 if (m.status == "streaming") {
                     m.copy(
                         content = live[m.id] ?: m.content,
-                        reasoning = reasoning[m.id] ?: m.reasoning,
+                        trace = trace[m.id] ?: m.trace,
                     )
                 } else {
                     m
@@ -293,11 +294,11 @@ class ChatViewModel(
         }
     }
 
-    private fun onReasoningProgress(id: String, fullText: String) {
-        liveReasoning.value = if (fullText.isEmpty()) {
-            liveReasoning.value - id
+    private fun onTraceProgress(id: String, entries: List<TraceEntry>) {
+        liveTrace.value = if (entries.isEmpty()) {
+            liveTrace.value - id
         } else {
-            liveReasoning.value + (id to fullText)
+            liveTrace.value + (id to entries)
         }
     }
 
@@ -343,7 +344,7 @@ class ChatViewModel(
                     userAttachments = attachments,
                     webTools = settings.webSearchEnabled,
                     onToolActivity = { _toolStatus.value = it },
-                    onReasoningProgress = ::onReasoningProgress,
+                    onTraceProgress = ::onTraceProgress,
                     onProgress = ::onStreamProgress,
                 )
                 // Wait until the assistant message settles (row either final or
@@ -353,7 +354,7 @@ class ChatViewModel(
                     row == null || row.status != "streaming"
                 }
                 liveText.value = liveText.value - assistantId
-                liveReasoning.value = liveReasoning.value - assistantId
+                liveTrace.value = liveTrace.value - assistantId
                 // LM Studio may JIT-load a model on its first request. Once it
                 // has loaded, /api/v1/models can report the configured context.
                 refreshContextLimit()
@@ -409,7 +410,7 @@ class ChatViewModel(
                     persistUserMessage = false,
                     webTools = settings.webSearchEnabled,
                     onToolActivity = { _toolStatus.value = it },
-                    onReasoningProgress = ::onReasoningProgress,
+                    onTraceProgress = ::onTraceProgress,
                     onProgress = ::onStreamProgress,
                 )
                 repo.observeMessages(conversationId).first { list ->
@@ -417,7 +418,7 @@ class ChatViewModel(
                     row == null || row.status != "streaming"
                 }
                 liveText.value = liveText.value - assistantId
-                liveReasoning.value = liveReasoning.value - assistantId
+                liveTrace.value = liveTrace.value - assistantId
                 refreshContextLimit()
                 refreshGoUsage()
             } catch (cancelled: CancellationException) {
@@ -522,7 +523,7 @@ class ChatViewModel(
                     persistUserMessage = false,
                     webTools = settings.webSearchEnabled,
                     onToolActivity = { _toolStatus.value = it },
-                    onReasoningProgress = ::onReasoningProgress,
+                    onTraceProgress = ::onTraceProgress,
                     onProgress = ::onStreamProgress,
                 )
                 repo.observeMessages(conversationId).first { list ->
@@ -530,7 +531,7 @@ class ChatViewModel(
                     row == null || row.status != "streaming"
                 }
                 liveText.value = liveText.value - assistantId
-                liveReasoning.value = liveReasoning.value - assistantId
+                liveTrace.value = liveTrace.value - assistantId
                 refreshContextLimit()
                 refreshGoUsage()
             } catch (cancelled: CancellationException) {

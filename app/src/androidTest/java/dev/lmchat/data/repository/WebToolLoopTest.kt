@@ -7,6 +7,7 @@ import dev.lmchat.data.local.AppDatabase
 import dev.lmchat.data.remote.LmStudioClient
 import dev.lmchat.data.remote.SearchClient
 import dev.lmchat.domain.ServerInfo
+import dev.lmchat.domain.TraceKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,7 +40,9 @@ class WebToolLoopTest {
         .setBody(body)
 
     private fun toolCallStream() = sse(
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\"," +
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Need current info. \"},\"finish_reason\":null}]}\n\n" +
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Let me check. \"},\"finish_reason\":null}]}\n\n" +
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\"," +
             "\"type\":\"function\",\"function\":{\"name\":\"web_search\",\"arguments\":\"{\\\"query\\\":\\\"test\\\"}\"}}]}," +
             "\"finish_reason\":null}]}\n\n" +
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
@@ -55,9 +58,12 @@ class WebToolLoopTest {
         searchServer.start()
         try {
             llm.enqueue(toolCallStream())
-            llm.enqueue(sse("data: {\"choices\":[{\"delta\":{\"content\":\"Final answer with [link](https://example.com/result).\"}}]}\n\n" +
-                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
-                "data: [DONE]\n\n"))
+            llm.enqueue(sse(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Found it. \"},\"finish_reason\":null}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Final answer with [link](https://example.com/result).\"}}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+                    "data: [DONE]\n\n",
+            ))
             searchServer.enqueue(MockResponse().setBody(ddgHtml))
 
             val repo = ChatRepository(
@@ -91,6 +97,20 @@ class WebToolLoopTest {
             val assistant = messages.first { it.id == assistantId }
             assertEquals("done", assistant.status)
             assertTrue(assistant.content.startsWith("Final answer"))
+            assertFalse(assistant.content.contains("Let me check."))
+            val trace = assistant.trace
+            assertEquals(
+                listOf(TraceKind.THOUGHT, TraceKind.TEXT, TraceKind.TOOL, TraceKind.THOUGHT),
+                trace.map { it.kind },
+            )
+            assertTrue(trace[0].text.contains("Need current info."))
+            assertEquals("Let me check.", trace[1].text)
+            assertEquals("web_search", trace[2].toolName)
+            assertTrue(trace[2].arguments.contains("\"query\""))
+            assertTrue(trace[2].result.orEmpty().contains("Example Result"))
+            assertTrue(trace[3].text.contains("Found it."))
+            assertTrue((trace[0].durationMs ?: 0L) > 0L)
+            assertTrue((trace[3].durationMs ?: 0L) > 0L)
             assertTrue(activities.any { it == "Searching the web…" })
             assertEquals(1, searchServer.requestCount)
 

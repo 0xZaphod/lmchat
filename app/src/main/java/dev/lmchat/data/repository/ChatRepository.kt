@@ -11,6 +11,7 @@ import dev.lmchat.data.remote.ChatMessageDto
 import dev.lmchat.data.remote.ChatRequest
 import dev.lmchat.data.remote.FunctionCallDto
 import dev.lmchat.data.remote.LmStudioClient
+import dev.lmchat.data.remote.REQUEST_JSON
 import dev.lmchat.data.remote.SearchClient
 import dev.lmchat.data.remote.StreamOptions
 import dev.lmchat.data.remote.ToolCall
@@ -20,6 +21,8 @@ import dev.lmchat.domain.Attachment
 import dev.lmchat.domain.AttachmentKind
 import dev.lmchat.domain.ServerInfo
 import dev.lmchat.domain.ServerProbeResult
+import dev.lmchat.domain.TraceEntry
+import dev.lmchat.domain.TraceKind
 import dev.lmchat.domain.UiMessage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +37,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.sse.EventSource
@@ -41,6 +46,9 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+
+private fun List<TraceEntry>.toTraceJson(): String? =
+    takeIf { it.isNotEmpty() }?.let { REQUEST_JSON.encodeToString(it) }
 
 /**
  * Owns all conversation/message persistence and the chat streaming lifecycle.
@@ -190,6 +198,9 @@ class ChatRepository(
             error = message.error,
             attachments = attachments.map { it.toDomain() },
             reasoning = message.reasoning,
+            trace = message.trace?.let { raw ->
+                runCatching { REQUEST_JSON.decodeFromString<List<TraceEntry>>(raw) }.getOrDefault(emptyList())
+            }.orEmpty(),
         )
 
     private fun AttachmentEntity.toDomain(): Attachment =
@@ -218,7 +229,7 @@ class ChatRepository(
         persistUserMessage: Boolean = true,
         webTools: Boolean = false,
         onToolActivity: (String?) -> Unit = {},
-        onReasoningProgress: (assistantId: String, fullText: String) -> Unit = { _, _ -> },
+        onTraceProgress: (assistantId: String, entries: List<TraceEntry>) -> Unit = { _, _ -> },
         onProgress: (assistantId: String, fullText: String) -> Unit,
     ): String {
     val ready = CompletableDeferred<String>()
@@ -236,7 +247,19 @@ class ChatRepository(
     }
     scope.launch(Dispatchers.IO) {
         val assistantId = UUID.randomUUID().toString()
-        val reasoningBuffer = StringBuilder()
+        val trace = mutableListOf<TraceEntry>()
+        var activeThoughtStartedAt = 0L
+        var cachedTraceJson: String? = null
+        fun currentTraceJson(): String? = cachedTraceJson ?: trace.toTraceJson()?.also { cachedTraceJson = it }
+        fun closeThought(): Boolean {
+            val last = trace.lastOrNull() ?: return false
+            if (last.kind != TraceKind.THOUGHT || last.durationMs != null) return false
+            trace[trace.lastIndex] = last.copy(
+                durationMs = (System.currentTimeMillis() - activeThoughtStartedAt).coerceAtLeast(1L),
+            )
+            cachedTraceJson = null
+            return true
+        }
         try {
             onStreamStart(conversation.id)
             val now = System.currentTimeMillis()
@@ -340,10 +363,13 @@ class ChatRepository(
             // multi-threaded and launch() does not preserve order).
             val writeMutex = Mutex()
 
+            fun emitTrace() = onTraceProgress(assistantId, trace.toList())
+
             fun finalizeStreaming(status: String, error: String?) {
                 if (!finished.compareAndSet(false, true)) return
+                closeThought()
                 val text = buffer.toString()
-                val reasoning = reasoningBuffer.toString().ifBlank { null }
+                val traceJson = currentTraceJson()
                 scope.launch {
                     writeMutex.lock()
                     try {
@@ -357,7 +383,9 @@ class ChatRepository(
                         } else {
                             // Kept even when blank so an empty-but-errored reply still
                             // shows its red error line instead of vanishing.
-                            messages.updateContentAndReasoning(assistantId, text, reasoning, status, error)
+                            messages.updateContentReasoningTrace(
+                                assistantId, text, null, traceJson, status, error,
+                            )
                         }
                     } catch (_: Exception) {
                         // Best-effort persistence; the stream has already ended.
@@ -372,6 +400,31 @@ class ChatRepository(
             val roundMessages = mutableListOf<ChatMessageDto>()
             var toolRounds = 0
             val roundSeq = AtomicInteger(0)
+
+            suspend fun persistStreamingSnapshot() {
+                try {
+                    writeMutex.withLock {
+                        if (!finished.get()) {
+                            db.withTransaction {
+                                persistContextTokens()
+                                messages.updateContentReasoningTrace(
+                                    assistantId,
+                                    buffer.toString(),
+                                    null,
+                                    currentTraceJson(),
+                                    "streaming",
+                                    null,
+                                )
+                            }
+                        }
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Best-effort progress snapshot; the final write persists the completed reply.
+                }
+            }
+
             // Setup is visible before the first request: callers historically get the
             // placeholder id right away while streaming continues in the background.
             ready.complete(assistantId)
@@ -397,7 +450,7 @@ class ChatRepository(
                         if (now - lastFlushAt < FLUSH_MS) return
                         lastFlushAt = now
                         val toWrite = buffer.toString()
-                        val toWriteReasoning = reasoningBuffer.toString().ifBlank { null }
+                        val toWriteTrace = currentTraceJson()
                         val seq = roundSeq.get()
                         scope.launch {
                             writeMutex.lock()
@@ -405,8 +458,8 @@ class ChatRepository(
                                 if (!finished.get() && roundSeq.get() == seq) {
                                     db.withTransaction {
                                         persistContextTokens()
-                                        messages.updateContentAndReasoning(
-                                            assistantId, toWrite, toWriteReasoning, "streaming", null,
+                                        messages.updateContentReasoningTrace(
+                                            assistantId, toWrite, null, toWriteTrace, "streaming", null,
                                         )
                                     }
                                 }
@@ -423,6 +476,7 @@ class ChatRepository(
                         request = request,
                         onToken = { token ->
                             if (finished.get()) return@streamChat
+                            if (buffer.isEmpty() && closeThought()) emitTrace()
                             buffer.append(token)
                             val text = buffer.toString()
                             tokenTracker.output(text)
@@ -431,8 +485,15 @@ class ChatRepository(
                         },
                         onReasoning = { delta ->
                             if (finished.get()) return@streamChat
-                            reasoningBuffer.append(delta)
-                            onReasoningProgress(assistantId, reasoningBuffer.toString())
+                            val last = trace.lastOrNull()
+                            if (last?.kind == TraceKind.THOUGHT) {
+                                trace[trace.lastIndex] = last.copy(text = last.text + delta)
+                            } else {
+                                activeThoughtStartedAt = System.currentTimeMillis()
+                                trace += TraceEntry(kind = TraceKind.THOUGHT, text = delta)
+                            }
+                            cachedTraceJson = null
+                            emitTrace()
                             flushIfDue()
                         },
                         onComplete = { _ ->
@@ -494,17 +555,29 @@ class ChatRepository(
                         break
                     }
                     toolRounds++
-                    // Any interim text belongs to the tool-call round, not the final reply.
+                    // Keep the chain interleaved: interim text, tool calls, and thoughts between rounds.
                     roundSeq.incrementAndGet()
+                    closeThought()
+                    val interimText = buffer.toString().trim()
+                    if (interimText.isNotBlank()) {
+                        trace += TraceEntry(kind = TraceKind.TEXT, text = interimText)
+                        cachedTraceJson = null
+                    }
+                    emitTrace()
                     buffer.clear()
-                    reasoningBuffer.clear()
                     onProgress(assistantId, "")
-                    onReasoningProgress(assistantId, "")
                     writeMutex.withLock {
                         if (!finished.get()) {
                             db.withTransaction {
                                 persistContextTokens()
-                                messages.updateContentAndReasoning(assistantId, "", null, "streaming", null)
+                                messages.updateContentReasoningTrace(
+                                    assistantId,
+                                    "",
+                                    null,
+                                    currentTraceJson(),
+                                    "streaming",
+                                    null,
+                                )
                             }
                         }
                     }
@@ -520,10 +593,23 @@ class ChatRepository(
                         for (call in calls) {
                             currentCoroutineContext().ensureActive()
                             if (stopRequested.get()) throw kotlinx.coroutines.CancellationException("Stopped")
+                            val entryIndex = trace.size
+                            trace += TraceEntry(
+                                kind = TraceKind.TOOL,
+                                toolName = call.name,
+                                arguments = call.arguments.ifBlank { "{}" },
+                            )
+                            cachedTraceJson = null
+                            emitTrace()
+                            persistStreamingSnapshot()
                             onToolActivity(
                                 if (call.name == WebTools.TOOL_FETCH) "Reading a web page…" else "Searching the web…",
                             )
                             val result = WebTools.execute(call, searchClient)
+                            trace[entryIndex] = trace[entryIndex].copy(result = result)
+                            cachedTraceJson = null
+                            emitTrace()
+                            persistStreamingSnapshot()
                             roundMessages += ChatMessageDto(
                                 role = "tool",
                                 content = JsonPrimitive(result),
@@ -555,10 +641,12 @@ class ChatRepository(
             }
         } catch (error: Exception) {
             try {
-                messages.updateContentAndReasoning(
+                closeThought()
+                messages.updateContentReasoningTrace(
                     assistantId,
                     "",
-                    reasoningBuffer.toString().ifBlank { null },
+                    null,
+                    currentTraceJson(),
                     "error",
                     error.message ?: "Couldn't start reply",
                 )

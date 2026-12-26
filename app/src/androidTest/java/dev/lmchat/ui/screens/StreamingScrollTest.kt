@@ -10,6 +10,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.lmchat.LMChatApplication
@@ -107,7 +108,10 @@ class StreamingScrollTest {
             assertEquals("Appended text must not move the reading position", readingPosition, position(), 0.0001f)
             list.performScrollToIndex(3)
             compose.waitForIdle()
+            delay(150)
+            compose.waitForIdle()
             val historyPosition = position()
+            assertTrue("Programmatic scroll away must not snap back", historyPosition > 0.5f)
             dao.updateContent(replyId, "$reply\n\nFinal text", "done", null)
             delay(300)
             compose.waitForIdle()
@@ -121,6 +125,23 @@ class StreamingScrollTest {
             compose.waitForIdle()
             compose.onNodeWithContentDescription("Jump to latest message").assertDoesNotExist()
             assertTrue("Arrow must resume following at the bottom", position() <= 1f)
+            compose.onNodeWithContentDescription("Jump to latest message").assertDoesNotExist()
+            // Manual scroll away, then swipe back to the bottom: following must resume by itself.
+            list.performTouchInput { swipeDown(durationMillis = 400) }
+            compose.waitForIdle()
+            delay(100)
+            compose.waitForIdle()
+            assertTrue("Manual scroll away must pause following", position() > 0.5f)
+            compose.onNodeWithContentDescription("Jump to latest message").assertIsDisplayed()
+            list.performTouchInput { swipeUp(durationMillis = 400) }
+            compose.waitUntil(5000) { position() <= 1f }
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Jump to latest message").assertDoesNotExist()
+            reply += "\n\nFollowing resumes after manual return.\n".repeat(10)
+            dao.updateContent(replyId, reply, "streaming", null)
+            delay(350)
+            compose.waitForIdle()
+            assertTrue("Manual return to bottom must resume following", position() <= 1f)
             compose.onNodeWithContentDescription("Jump to latest message").assertDoesNotExist()
         } finally {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {

@@ -21,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Canvas
@@ -176,6 +177,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -345,9 +347,17 @@ fun ChatScreen(
     }
 
     var followResponse by remember(conversationId) { mutableStateOf(true) }
-    // Only user scrolling holds streaming Markdown steady; auto-follow must not freeze new content.
+    var userDragging by remember(conversationId) { mutableStateOf(false) }
+    val isDragged by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(listState, isDragged) {
+        if (isDragged) followResponse = false
+    }
+    // Hold streaming Markdown steady whenever the reader has scrolled away, so live growth
+    // cannot slide the visible text. Programmatic auto-follow keeps following normally.
     val isScrolling by remember(listState, conversationId) {
-        derivedStateOf { listState.isScrollInProgress && !followResponse }
+        derivedStateOf {
+            isDragged || userDragging || !followResponse
+        }
     }
     var initialReady by rememberSaveable(conversationId) { mutableStateOf(false) }
     val prewarmContentColor = MaterialTheme.colorScheme.onSurface.toArgb()
@@ -380,16 +390,44 @@ fun ChatScreen(
         }
     }
     LaunchedEffect(listState, conversationId) {
+        var lastLatestId: String? = null
+        var lastLatestHeight: Int? = null
+        var lastItemCount = -1
         snapshotFlow {
-            Triple(listState.layoutInfo, listState.isScrollInProgress, followResponse)
-        }.collect { (_, scrolling, following) ->
-            if (scrolling) return@collect
-            // reverseLayout: canScrollBackward == can scroll toward index 0 (latest message at bottom).
-            if (!following && !listState.canScrollBackward) followResponse = true
-            if (!followResponse) return@collect
-            delay(16)
-            if (followResponse && !listState.isScrollInProgress && listState.canScrollBackward) {
-                listState.scrollToItem(0, 0)
+            val info = listState.layoutInfo
+            FollowSnapshot(
+                latestId = messages.lastOrNull()?.id,
+                latestHeight = info.visibleItemsInfo.firstOrNull { it.index == 0 }?.size,
+                itemCount = info.totalItemsCount,
+                scrolling = listState.isScrollInProgress,
+                canScrollBackward = listState.canScrollBackward,
+                index = listState.firstVisibleItemIndex,
+                offset = listState.firstVisibleItemScrollOffset,
+            )
+        }.collect { snap ->
+            val contentChanged = snap.latestId != lastLatestId ||
+                snap.itemCount != lastItemCount ||
+                (snap.latestHeight != null && lastLatestHeight != null && snap.latestHeight != lastLatestHeight)
+            lastLatestId = snap.latestId
+            lastItemCount = snap.itemCount
+            if (snap.latestHeight != null) lastLatestHeight = snap.latestHeight
+            if (!followResponse) {
+                // reverseLayout: canScrollBackward == can scroll toward index 0 (latest message at bottom).
+                if (!snap.scrolling && !snap.canScrollBackward) followResponse = true
+                return@collect
+            }
+            if (contentChanged) {
+                delay(16)
+                if (followResponse && !listState.isScrollInProgress && listState.canScrollBackward) {
+                    listState.scrollToItem(0, 0)
+                }
+            } else if (
+                !snap.scrolling && snap.canScrollBackward &&
+                (snap.index != 0 || snap.offset != 0) &&
+                !isDragged && !userDragging
+            ) {
+                // Viewport moved away without new content (accessibility, keyboard, or programmatic scroll).
+                followResponse = false
             }
         }
     }
@@ -538,7 +576,31 @@ fun ChatScreen(
                     reverseLayout = true,
                     modifier = Modifier
                         .fillMaxSize()
-                        .nestedScroll(messageScrollConnection),
+                        .nestedScroll(messageScrollConnection)
+                        .pointerInput(listState, conversationId) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                var dragging = false
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        val delta = change.position - down.position
+                                        if (!dragging &&
+                                            abs(delta.y) > viewConfiguration.touchSlop &&
+                                            abs(delta.y) > abs(delta.x)
+                                        ) {
+                                            dragging = true
+                                            followResponse = false
+                                            userDragging = true
+                                        }
+                                        if (!change.pressed) break
+                                    }
+                                } finally {
+                                    if (dragging) userDragging = false
+                                }
+                            }
+                        },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 16.dp),
                 ) {
 
@@ -942,6 +1004,16 @@ private fun Modifier.tapObserver(onTap: () -> Unit): Modifier = pointerInput(onT
         if (!moved && upTime - down.uptimeMillis < 500) onTap()
     }
 }
+
+private data class FollowSnapshot(
+    val latestId: String?,
+    val latestHeight: Int?,
+    val itemCount: Int,
+    val scrolling: Boolean,
+    val canScrollBackward: Boolean,
+    val index: Int,
+    val offset: Int,
+)
 
 private fun estimateContextTokens(
     systemPrompt: String?,
